@@ -1017,7 +1017,7 @@ For the analysis of *Anopheles gambiae* mosquitoes in @sec-anopheles-fit, the fi
 $$T(x) = \exp\{\beta_0 + \beta_1 e(x) + S(x)\},$$
 where $e(x)$ is elevation in metres.
 The counts are the numbers of *An. gambiae* identified among the mosquitoes collected at each location, in a database compiled from published and unpublished studies [@fossog2015].
-The database records only places where mosquitoes were found, so none of the `r nrow(an_fit$data)` counts is zero, and the data do not record how the mosquitoes were collected or with what effort.
+The `r nrow(an_fit$data)` locations are places where *An. gambiae* was found, so none of the counts is zero, and the data do not record how the mosquitoes were collected or with what effort.
 $T(x)$ is therefore the expected count of a collection like those in the data at a place where the species was found, and not a density of mosquitoes.
 The sampled locations cover only part of the seven departments in which they lie, which together are about three times larger than the sampled area.
 We use the convex hull of the sampled locations as the study area $A$, so that the target describes the area in which the mosquitoes were collected.
