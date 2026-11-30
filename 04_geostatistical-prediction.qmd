@@ -1001,24 +1001,28 @@ Treatment decisions for onchocerciasis are usually made for smaller units, such 
 ```{r}
 #| label: anopheles-support-summary
 #| include: false
-# Distance in km from each grid location to the nearest trap
+# Distance in km from each grid location to the nearest sampled
+# location
 data(anopheles)
 anopheles_grid <- anopheles_prediction$predictions
 anopheles_range <- log(20) * coef(an_fit)$phi
-trap_distance <- st_distance(anopheles_prediction$predictions, an_fit$data)
-trap_distance <- apply(trap_distance, 1, min) / 1000
-anopheles_far <- round(100 * mean(trap_distance > anopheles_range))
-trap_pairs <- dist(st_coordinates(an_fit$data)) / 1000
-anopheles_pairs <- sum(trap_pairs < coef(an_fit)$phi)
+site_distance <- st_distance(anopheles_prediction$predictions, an_fit$data)
+site_distance <- apply(site_distance, 1, min) / 1000
+anopheles_far <- round(100 * mean(site_distance > anopheles_range))
+site_pairs <- dist(st_coordinates(an_fit$data)) / 1000
+anopheles_pairs <- sum(site_pairs < coef(an_fit)$phi)
 ```
 
-For the analysis of *Anopheles gambiae* mosquitoes in @sec-anopheles-fit, the fitted Poisson model gives the expected number of mosquitoes caught by a trap,
+For the analysis of *Anopheles gambiae* mosquitoes in @sec-anopheles-fit, the fitted Poisson model gives the expected number of mosquitoes counted at a location,
 $$T(x) = \exp\{\beta_0 + \beta_1 e(x) + S(x)\},$$
 where $e(x)$ is elevation in metres.
-The traps cover only part of the seven departments in which they lie, which together are about three times larger than the trapping area.
-We use the convex hull of the trap locations as the study area $A$, so that the target describes the area in which the traps were placed.
-Most of the hull lies far from the traps, however.
-At `r anopheles_far`% of its grid locations, no trap is within the estimated practical range, so the data say little about $S(x)$ there (@sec-extrapolation) and the predicted catch depends mainly on elevation and on the variance of $S(x)$.
+The counts are the numbers of *An. gambiae* identified among the mosquitoes collected at each location, in a database compiled from published and unpublished studies [@fossog2015].
+The database records only places where mosquitoes were found, so none of the `r nrow(an_fit$data)` counts is zero, and the data do not record how the mosquitoes were collected or with what effort.
+$T(x)$ is therefore the expected count of a collection like those in the data at a place where the species was found, and not a density of mosquitoes.
+The sampled locations cover only part of the seven departments in which they lie, which together are about three times larger than the sampled area.
+We use the convex hull of the sampled locations as the study area $A$, so that the target describes the area in which the mosquitoes were collected.
+Most of the hull lies far from the sampled locations, however.
+At `r anopheles_far`% of its grid locations, no sampled location is within the estimated practical range, so the data say little about $S(x)$ there (@sec-extrapolation) and the predicted count depends mainly on elevation and on the variance of $S(x)$.
 
 ::: callout-note
 The convex hull of a set of spatial locations is the smallest convex polygon that encloses all of them.
@@ -1040,22 +1044,23 @@ an_fit <- glgpm(An.gambiae ~ elevation + gp(),
                 messages = FALSE)
 ```
 
-The traps were placed between `r round(min(an_fit$data$elevation))` and `r round(max(an_fit$data$elevation))` metres, and predicting at other elevations would extrapolate the fitted linear effect of elevation into conditions that may not suit the species (@sec-extrapolation).
+The sampled locations lie between `r round(min(an_fit$data$elevation))` and `r round(max(an_fit$data$elevation))` metres, and predicting at other elevations would extrapolate the fitted linear effect of elevation into conditions that may not suit the species (@sec-extrapolation).
 We therefore use the binary weight
 $$w(x) =
 \begin{cases}
 1 & \text{if elevation at } x \text{ is within the observed range,} \\
 0 & \text{otherwise,}
 \end{cases}$$
-and define the target as the weighted mean of @eq-weighted-mean over the study area, that is, the mean expected trap catch over its suitable part.
-A total would be tempting, but adding the expected trap catch over grid cells does not give the number of mosquitoes in the area.
-A trap catch is not a density per unit area, so the sum would change with the grid spacing.
-The mean expected catch is a well-defined target that can be compared across areas and over time.
+and define the target as the weighted mean of @eq-weighted-mean over the study area, that is, the mean expected count over its suitable part.
+A total would be tempting, but adding the expected count over grid cells does not give the number of mosquitoes in the area.
+An expected count is not a density per unit area, so the sum would change with the grid spacing.
+The mean expected count is a well-defined target that can be compared across areas and over time.
 
 ```{r}
 #| label: predict-anopheles-catch
 #| eval: false
-# Use the convex hull of the traps as the study area, with a 2 km grid
+# Use the convex hull of the sampled locations as the study area,
+# with a 2 km grid
 anopheles_hull <- create_convex_hull(an_fit$data)
 anopheles_grid <- create_grid(anopheles_hull, spacing = 2,
                               distance_units = "km")
@@ -1068,13 +1073,14 @@ anopheles_points <- st_transform(anopheles_grid, crs(anopheles_elev))
 anopheles_grid$elevation <- extract(anopheles_elev,
                                     anopheles_points)[[2]]
 
-# Weight 1 within the observed elevation range of the traps, 0 outside
+# Weight 1 within the elevation range of the sampled locations, 0
+# outside
 observed_elevation <- range(an_fit$data$elevation)
 anopheles_grid$suitable <- as.numeric(
   anopheles_grid$elevation >= observed_elevation[1] &
     anopheles_grid$elevation <= observed_elevation[2])
 
-# Average the expected catch over the suitable part of the hull
+# Average the expected count over the suitable part of the hull
 anopheles_prediction <- predict(an_fit,
                                 newdata = anopheles_grid,
                                 boundaries = anopheles_hull,
@@ -1091,8 +1097,9 @@ anopheles_prediction <- predict(an_fit,
 #| fig-width: 3.2
 #| fig-asp: 1.12
 #| out-width: "70%"
-#| fig-cap: "Predicted mean number of Anopheles gambiae caught per trap across the convex hull of the trap locations. Circles are the traps and crosses mark the grid locations outside the elevation range of the traps, which receive zero weight. The patches around single traps follow from the short estimated scale of spatial correlation."
-# Mark the traps and the locations excluded by the elevation weight
+#| fig-cap: "Predicted mean number of Anopheles gambiae counted per location across the convex hull of the sampled locations. Circles are the sampled locations and crosses mark the grid locations outside their elevation range, which receive zero weight. The patches around single locations follow from the short estimated scale of spatial correlation."
+# Mark the sampled locations and the grid locations excluded by the
+# elevation weight
 excluded <- anopheles_prediction$predictions |>
   filter(suitable == 0)
 plot_prediction(anopheles_prediction, spatial_scale = "location") +
@@ -1100,7 +1107,7 @@ plot_prediction(anopheles_prediction, spatial_scale = "location") +
           inherit.aes = FALSE) +
   geom_sf(data = an_fit$data, shape = 21, size = 0.8, fill = "white",
           colour = "black", stroke = 0.3, inherit.aes = FALSE) +
-  labs(fill = "Mean expected catch per trap")
+  labs(fill = "Mean expected count")
 ```
 
 ```{r}
@@ -1114,17 +1121,17 @@ area_value <- function(prediction, summary) {
 }
 ```
 
-Of the `r nrow(anopheles_prediction$predictions)` grid locations, `r sum(anopheles_prediction$predictions$suitable == 0)` lie outside the elevation range of the traps and receive zero weight, so the target excludes them.
-@fig-mosq-map shows strong local variation in the expected catch close to the traps, which follows from the estimated scale parameter of `r round(coef(an_fit)$phi, 1)` km (a practical range of about `r round(log(20) * coef(an_fit)$phi, 1)` km).
-The data cannot tell whether there is spatial correlation at so short a scale or none at all (@sec-check-fit), in part because only `r anopheles_pairs` of the `r format(choose(nrow(an_fit$data), 2), big.mark = ",")` pairs of traps are closer together than the scale.
-The patches around single traps are therefore a consequence of the model, and not evidence of spatial correlation.
-Over the suitable part of the study area, the predicted mean catch per trap is `r area_value(anopheles_prediction, "mean")`, with a 95% prediction interval from `r area_value(anopheles_prediction, "lower")` to `r area_value(anopheles_prediction, "upper")` that treats the parameters as known.
+Of the `r nrow(anopheles_prediction$predictions)` grid locations, `r sum(anopheles_prediction$predictions$suitable == 0)` lie outside the elevation range of the sampled locations and receive zero weight, so the target excludes them.
+@fig-mosq-map shows strong local variation in the expected count close to the sampled locations, which follows from the estimated scale parameter of `r round(coef(an_fit)$phi, 1)` km (a practical range of about `r round(log(20) * coef(an_fit)$phi, 1)` km).
+The data cannot tell whether there is spatial correlation at so short a scale or none at all (@sec-check-fit), in part because only `r anopheles_pairs` of the `r format(choose(nrow(an_fit$data), 2), big.mark = ",")` pairs of sampled locations are closer together than the scale.
+The patches around single locations are therefore a consequence of the model, and not evidence of spatial correlation.
+Over the suitable part of the study area, the predicted mean count per location is `r area_value(anopheles_prediction, "mean")`, with a 95% prediction interval from `r area_value(anopheles_prediction, "lower")` to `r area_value(anopheles_prediction, "upper")` that treats the parameters as known.
 We repeat the prediction, propagating the uncertainty in the parameters as in @sec-pred-parameter-uncertainty, with 500 parameter draws.
 
 ```{r}
 #| label: predict-anopheles-uncertainty
 #| eval: false
-# Propagate parameter uncertainty to the mean catch
+# Propagate parameter uncertainty to the mean count
 anopheles_uncertain <- predict(an_fit,
                                newdata = anopheles_grid,
                                boundaries = anopheles_hull,
@@ -1139,21 +1146,21 @@ anopheles_uncertain <- predict(an_fit,
 
 With parameter uncertainty, the mean is `r area_value(anopheles_uncertain, "mean")` and the interval runs from `r area_value(anopheles_uncertain, "lower")` to `r area_value(anopheles_uncertain, "upper")`.
 This wider interval is itself approximate, because the scale parameter is poorly determined.
-This describes trap catches rather than the abundance of mosquitoes, which would also depend on the area each trap samples and on the trap's efficiency.
+This describes the counts in the data rather than the abundance of mosquitoes, which would also depend on how the mosquitoes were collected and with what effort.
 
 The predicted mean includes the location effects, $S(x)$, in the surface.
-To see how much this choice matters, we replace $S(x)$ with independent effects $Z_i$, one for each trap, with variance $\tau^2$.
+To see how much this choice matters, we replace $S(x)$ with independent effects $Z_i$, one for each location, with variance $\tau^2$.
 This is the Poisson mixed model of @eq-anopheles-glmm, which fits the data as well as the spatial model (@sec-check-fit) and can be fitted with `glmer()` from the lme4 package.
-We use it to predict the mean catch without and with the location effects.
+We use it to predict the mean count without and with the location effects.
 
 ```{r}
 #| label: compare-anopheles-location-effects
-# Poisson mixed model with one independent effect per trap
+# Poisson mixed model with one independent effect per location
 anopheles$ID_loc <- seq_len(nrow(anopheles))
 fit_independent <- glmer(An.gambiae ~ scale(elevation) + (1 | ID_loc),
                          family = poisson, data = anopheles, nAGQ = 25)
 
-# Mean expected catch where the location effect is zero
+# Mean expected count where the location effect is zero
 catch_zero <- predict(fit_independent, newdata = anopheles_grid,
                       re.form = NA, type = "response")
 mean_without <- weighted.mean(catch_zero, anopheles_grid$suitable)
@@ -1165,11 +1172,11 @@ mean_with <- mean_without * exp(tau2 / 2)
 c(without = mean_without, with = mean_with)
 ```
 
-With the location effects left out, the mean catch per trap is `r format(round(mean_without, 1), nsmall = 1)`, the expected catch where the location effect is zero.
-Averaging over the effects multiplies the expected catch by $\exp(\hat\tau^2 / 2) =$ `r format(round(exp(tau2 / 2), 2), nsmall = 2)`, since the $Z_i$ are Gaussian on the log scale, and gives `r format(round(mean_with, 1), nsmall = 1)`, close to the `r area_value(anopheles_prediction, "mean")` of the spatial model.
+With the location effects left out, the mean count per location is `r format(round(mean_without, 1), nsmall = 1)`, the expected count where the location effect is zero.
+Averaging over the effects multiplies the expected count by $\exp(\hat\tau^2 / 2) =$ `r format(round(exp(tau2 / 2), 2), nsmall = 2)`, since the $Z_i$ are Gaussian on the log scale, and gives `r format(round(mean_with, 1), nsmall = 1)`, close to the `r area_value(anopheles_prediction, "mean")` of the spatial model.
 The gap between `r format(round(mean_without, 1), nsmall = 1)` and the other two values therefore depends on whether variation between locations belongs to the target, rather than on spatial correlation.
 If that variation reflects real differences in mosquito abundance between places, it belongs in the target.
-If it reflects how each trap was placed or worked, it does not.
+If it reflects how the mosquitoes were collected at each location, it does not.
 
 ## Assessing a model and its predictions with the observed data {#sec-compare-pp}
 

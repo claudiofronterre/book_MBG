@@ -711,7 +711,7 @@ anopheles_prediction <- predict(an_fit,
                                 messages = FALSE)
 saveRDS(anopheles_prediction, "data/anopheles_prediction.rds")
 
-## 4.3: Anopheles gambiae mean catch with parameter uncertainty
+## 4.3: Anopheles gambiae mean count with parameter uncertainty
 ##    -> data/anopheles_uncertain.rds
 anopheles_uncertain <- predict(an_fit,
                                newdata = anopheles_grid,
