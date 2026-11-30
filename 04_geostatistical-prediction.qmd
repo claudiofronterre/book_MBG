@@ -173,6 +173,8 @@ liberia_cv_refit <- readRDS("data/liberia_cv_refit.rds")
 liberia_loo_fixed <- liberia_cv_refit$fixed
 liberia_loo_refit <- liberia_cv_refit$refit
 noise_differences <- readRDS("data/liberia_cv_noise.rds")
+fit_without_low <- readRDS("data/liberia_fit_without_low.rds")
+prediction_without_low <- readRDS("data/liberia_prediction_without_low.rds")
 true_model <- readRDS("data/fit_sp_lib.rds")
 res_sim_grid <- readRDS("data/sim_grid_mse.rds")
 res_sim_area <- readRDS("data/sim_area_cl.rds")
@@ -1219,7 +1221,7 @@ knitr::include_graphics(if (knitr::is_latex_output()) {
 ```
 
 We apply the check to three models for river blindness in Liberia, which we compare throughout this section.
-They share the binomial distribution and the spatial Gaussian process $S(x)$ of @eq-liberia-geostat-bin-elev, and differ in how prevalence depends on elevation, $d(x)$ in metres.
+They share the binomial distribution and the spatial Gaussian process $S(x)$ of @eq-liberia-geostat-bin-elev, and differ in how prevalence depends on elevation, $e(x)$ in metres.
 
 - $M_0$ has an intercept and no covariate.
 - $M_1$ has the logarithm of elevation. It is the model of the previous sections, `fit_liberia`.
@@ -1429,6 +1431,7 @@ One way to find out is to refit the model without those observations and compare
 
 ```{r}
 #| label: refit-liberia-without-low
+#| eval: false
 # Refit M1 without the villages with prevalence below 5%
 other_villages <- liberia[liberia$npos / liberia$ntest >= 0.05, ]
 fit_without_low <- glgpm(npos ~ log(elevation) + gp(),
@@ -2864,12 +2867,13 @@ The answer to this question is given in @sec-non-spar-covariates.
 
 2.  Consider the example in @sec-liberia-anpit. Fit a further model, which
     extends $M_1$ by adding a nugget effect, hence
-    $$\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_{1}\log\{d(x_i)\} + S(x_i) + Z_i.$$
+    $$\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_{1}\log\{e(x_i)\} + S(x_i) + Z_i.$$
     Check it with `assess_fit()` as in @sec-predictive-check. Do the
     distribution of prevalence and the variogram of its residuals lie
     inside their envelopes, and can the nugget account for the coastal
     villages? Then apply `assess_prediction()` with `refit = TRUE` to
-    all four models at once, so that they share the test sets. Is the
+    $M_0$, $M_1$, $M_2$ and the model with a nugget at once, so that
+    they share the test sets. Is the
     area of its AnPIT curve below its limit, and does it predict
     better than $M_1$? Relate your answers to the estimate of the
     nugget variance in @sec-liberia-nugget. Finally, check

@@ -734,6 +734,8 @@ library(dplyr)
 ##    -> data/liberia_cv_clusters.rds (liberia_clusters)
 ##    -> data/liberia_cv_refit.rds (liberia_loo_fixed, liberia_loo_refit)
 ##    -> data/liberia_cv_noise.rds (noise_differences)
+##    -> data/liberia_fit_without_low.rds (fit_without_low)
+##    -> data/liberia_prediction_without_low.rds (prediction_without_low)
 ## The predictive check and the test sets of Section 4.4 take
 ## seconds and are computed in the chapter itself.
 ## ------------------------------------------------------------
@@ -766,6 +768,26 @@ fit_noise <- glgpm(npos ~ log(elevation) + noise1 + noise2 +
                    family = "binomial", messages = FALSE)
 saveRDS(list(fit_m0 = fit_m0, fit_m2 = fit_m2,
              fit_noise = fit_noise), "data/liberia_cv_fits.rds")
+
+# M1 refitted without the villages with prevalence below 5%, and its
+# predictions over the grid of Section 4.2
+other_villages <- liberia[liberia$npos / liberia$ntest >= 0.05, ]
+fit_without_low <- glgpm(npos ~ log(elevation) + gp(),
+                         denominator = ntest, data = other_villages,
+                         distance_crs = 32629, seed = 2026,
+                         family = "binomial", messages = FALSE)
+saveRDS(fit_without_low, "data/liberia_fit_without_low.rds")
+prediction_without_low <- predict(fit_without_low,
+                                  newdata = liberia_grid,
+                                  joint = FALSE,
+                                  summaries = c("mean",
+                                                "interval_width",
+                                                "exceedance"),
+                                  thresholds = 0.2,
+                                  seed = 2026,
+                                  messages = FALSE)
+saveRDS(prediction_without_low,
+        "data/liberia_prediction_without_low.rds")
 
 liberia_models <- list(M0 = fit_m0, M1 = fit_liberia, M2 = fit_m2)
 
