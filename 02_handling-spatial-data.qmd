@@ -12,6 +12,7 @@ editor_options:
 #| echo: false
 liberia_admin0 <- readRDS("data/lbr_adm0_geoboundaries.rds")
 liberia_admin1 <- readRDS("data/lbr_adm1_geoboundaries.rds")
+coastline <- readRDS("data/ne_10m_coastline.rds")
 
 required_boundary_fields <- c("shapeName", "geometry")
 if (!all(required_boundary_fields %in% names(liberia_admin0)) ||
@@ -53,6 +54,7 @@ A wide range of open-access spatial datasets provide covariates for disease mapp
 | **OpenStreetMap (OSM)** | Human settlements, roads        | Global geographic features                   | *osmdata*            |
 | **Google Earth Engine** | Satellite imagery               | Large-scale environmental data analysis      | *rgee*               |
 | **WorldPop**            | Population data                 | Gridded population counts and densities      | *RiskMap*            |
+| **Natural Earth**       | Physical and cultural features  | Global coastlines, rivers, lakes and roads   | *rnaturalearth*      |
 
 : Some key sources of covariates useful in disease mapping and R packages to retrieve them. {#tbl-data-sources}
 
@@ -451,6 +453,48 @@ population_5km
 The choice between point and buffer extraction is therefore part of defining the covariate, not merely a computational preference. A buffer may be useful when disease risk is influenced by the surrounding environment rather than conditions in one raster cell. Its radius should be chosen from subject-matter knowledge and, where appropriate, examined in a sensitivity analysis.
 
 Missing raster cells and study boundaries require particular care. With `na.rm = TRUE`, a mean describes only the non-missing part of a buffer, while a sum can underestimate a total if populated cells are missing. Buffers near a coastline or the edge of source coverage may contain much less observed land area than inland buffers. Before using the result, inspect raster coverage within each buffer and decide whether the intended exposure concerns the full circular neighbourhood, land only or another scientifically defined area.
+
+### Distances to geographical features {#sec-coast-distance}
+
+Some covariates are defined by the distance from each location to a geographical feature, such as a river, a road, a health facility or the sea. In Liberia, the distance to the sea describes the change from the low coastal plain to the hills and plateaus inland, and we will use it as a covariate for river blindness in later chapters. The boundary of Liberia is not a suitable source for the coastline, because it also follows the land borders with Sierra Leone, Guinea and Côte d'Ivoire and the shores of coastal lagoons. We therefore download the coastline of the world from [Natural Earth](https://www.naturalearthdata.com/), a collection of global vector data in the public domain, using the rnaturalearth package. At the 1:10 million scale, the coastline is detailed enough for distances of a few kilometres or more.
+
+```{r}
+#| label: download-coastline
+#| eval: false
+library(rnaturalearth)
+
+# Download the coastline of the world at the 1:10 million scale
+coastline <- ne_download(scale = 10, type = "coastline",
+                         category = "physical",
+                         returnclass = "sf")
+```
+
+The coastline is made of several thousand lines. For each survey location, `st_nearest_feature()` finds the nearest of these lines, and `st_distance()` with `by_element = TRUE` computes the distance from each location to its own nearest line. Because the coordinates are longitude and latitude, sf computes these distances on the sphere, in metres, without a projected CRS.
+
+```{r}
+#| label: coast-distance
+# Find the line of the coastline nearest to each survey location
+nearest <- st_nearest_feature(liberia_sf, coastline)
+
+# Distance in kilometres from each location to that line
+coast_distance <- st_distance(liberia_sf, coastline[nearest, ],
+                              by_element = TRUE)
+liberia_sf$coast_km <- as.numeric(coast_distance) / 1000
+summary(liberia_sf$coast_km)
+```
+
+The whole coastline of the world is searched, rather than only the part within Liberia, because the nearest stretch of sea for a location near a border may lie in a neighbouring country. @fig-coast-distance shows the distances. The same code gives the distance to the coast at any other set of points, such as the prediction locations of the next section.
+
+```{r}
+#| label: fig-coast-distance
+#| fig-cap: Distance in kilometres from each survey location in Liberia to the coastline (thick line).
+# Map the distances, keeping the map active (reset = FALSE) so that
+# the boundary of Liberia and the coastline can be added to it
+plot(liberia_sf["coast_km"], pch = 19, cex = 0.7, main = NULL,
+     extent = liberia_admin0, reset = FALSE)
+plot(st_geometry(liberia_admin0), border = "grey50", add = TRUE)
+plot(st_geometry(coastline), lwd = 3, add = TRUE)
+```
 
 ## Creating a predictive grid
 
