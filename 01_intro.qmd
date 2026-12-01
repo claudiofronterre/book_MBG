@@ -51,8 +51,6 @@ The list of the R packages used in this book is provided in @tbl-packages.
 | *patchwork* (R) | Combining multiple ggplot2 plots into a single coherent display |
 | *factoextra* (R) | Extracting and visualizing multivariate analysis results |
 | *scales* (R) | Controlling axis transformations, breaks, and labels in ggplot2 graphics |
-| *spatialsample* (R) | Creating spatial resampling schemes (e.g. spatial cross-validation folds) |
-| *spatialEco* (R) | Spatial analysis and modelling utilities used for auxiliary spatial diagnostics |
 | *elevatr* (R) | Downloading elevation raster data for a study region |
 | *malariaAtlas* (R) | Accessing malaria risk and intervention data from the Malaria Atlas Project (used in Chapter @sec-case-studies) |
 | *rgee* (R) | Accessing and processing Earth observation data through Google Earth Engine |
