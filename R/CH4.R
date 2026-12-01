@@ -1,8 +1,10 @@
 ## ------------------------------------------------------------
-## Explanatory figures for Sections 4.1 and 4.3
+## Explanatory figures for Sections 4.1, 4.3 and 4.4
 ##    -> figures/joint-versus-marginal.{png,pdf}
 ##    -> figures/prediction-workflow.{png,pdf}
-## Both are drawn at the PDF text width (28pc, about 4.65 in).
+##    -> figures/validation-frame.{png,pdf}
+##    -> figures/predictive-check.{png,pdf}
+## They are drawn at the PDF text width (28pc, about 4.65 in).
 ## ------------------------------------------------------------
 library(ggplot2)
 library(patchwork)
@@ -271,6 +273,217 @@ draw_prediction_workflow <- function() {
   p
 }
 
+# Figure opening Section 4.4: three ways to check a model
+draw_validation_frame <- function() {
+  blue <- "#216B91"
+  teal <- "#15766D"
+  orange <- "#B56B25"
+  txt <- function(x, y, label, size = 2.4, colour = ink,
+                  face = "plain", family = "sans", hjust = 0.5) {
+    annotate("text", x = x, y = y, label = label, size = size,
+             colour = colour, fontface = face, family = family,
+             hjust = hjust, lineheight = 0.95)
+  }
+  box <- function(x, y, w, h, fill = "white", colour = muted) {
+    annotate("rect", xmin = x, xmax = x + w, ymin = y, ymax = y + h,
+             fill = fill, colour = colour, linewidth = 0.35)
+  }
+  arr <- function(x) {
+    annotate("segment", x = x, xend = x, y = 7.15, yend = 6.6,
+             colour = muted, linewidth = 0.45,
+             arrow = arrow(length = unit(0.06, "inches"),
+                           type = "closed"))
+  }
+  # Rows from the top down, with their centres and the lines between
+  heights <- c(title = 0.75, ask = 1.15, obtain = 1.15, compare = 0.9,
+               look = 0.9, functions = 1.2)
+  bottoms <- 6.5 - cumsum(heights)
+  centres <- bottoms + heights / 2
+  lines <- head(bottoms, -1)
+  # Columns
+  left <- c(1.2, 3.92, 6.64)
+  width <- 2.6
+  mid <- left + width / 2
+  right <- left[3] + width
+  column <- function(k, title, colour, fill, cells, functions) {
+    list(box(left[k], min(bottoms), width, sum(heights), fill, NA),
+         annotate("segment", x = left[k], xend = left[k] + width,
+                  y = lines, yend = lines, colour = "white",
+                  linewidth = 0.6),
+         txt(mid[k], centres["title"], title, 3, colour, "bold"),
+         txt(mid[k], centres["ask"], cells[1], 2.4, ink, "bold"),
+         txt(mid[k], centres[c("obtain", "compare", "look")],
+             cells[2:4]),
+         txt(mid[k], centres["functions"], functions, 2.2, colour,
+             "bold", "mono"))
+  }
+  label <- function(row, text) {
+    txt(0, centres[row], text, 2.4, muted, hjust = 0)
+  }
+  ggplot() +
+    box(left[1], 7.2, width, 0.95) +
+    txt(mid[1], 7.675, "Fitted model", 2.8) +
+    box(left[2], 7.2, right - left[2], 0.95) +
+    txt((left[2] + right) / 2, 7.88,
+        "Fitted model and prediction task", 2.8) +
+    txt((left[2] + right) / 2, 7.46,
+        "what we want to predict, and where", 2.5, muted) +
+    arr(mid[1]) + arr(mid[2]) + arr(mid[3]) +
+    column(1, "Predictive check", blue, "#F3F6F8",
+           c("Could the model have\nproduced the data?",
+             "datasets simulated\nfrom the fitted model",
+             "the observed data",
+             "features such as the\nspread or a variogram"),
+           "assess_fit()\nplot_predictive_check()") +
+    column(2, "Cross-validation", teal, "#EAF3F0",
+           c("How well does the\nmodel predict new\nobservations?",
+             "predictions of some\nobservations from\nthe others",
+             "the observations\nthat we left out",
+             "calibration and\nscoring rules"),
+           paste("create_test_sets()", "assess_prediction()",
+                 "plot_cross_validation()", sep = "\n")) +
+    column(3, "Simulation study", orange, "#FCF1E5",
+           c("How well does the\nmodel predict\nthe targets?",
+             "predictions of targets\nfrom data simulated\nfrom a true model",
+             "the true targets,\nwhich we generated",
+             "mean squared error,\nclassification of areas"),
+           "simulate_glgpm()\nassess_simulation()") +
+    label("ask", "We ask") +
+    label("obtain", "We obtain") +
+    label("compare", "We compare\nthem with") +
+    label("look", "We look at") +
+    label("functions", "RiskMap\nfunctions") +
+    coord_cartesian(xlim = c(-0.05, 9.3), ylim = c(0.4, 8.2),
+                    expand = FALSE) +
+    theme_void() +
+    theme(plot.margin = margin(2, 2, 2, 2))
+}
+
+# How a predictive check works, with constructed data, and how to read it.
+draw_predictive_check <- function() {
+  below <- "#CBE1DF"
+  above <- "#99BDBA"
+  line <- "#00857F"
+  txt <- function(x, y, label, size = 2.4, colour = ink,
+                  face = "plain", hjust = 0.5) {
+    annotate("text", x = x, y = y, label = label, size = size,
+             colour = colour, fontface = face, hjust = hjust,
+             lineheight = 0.95)
+  }
+  arr <- function(x, y, xend, yend, colour = muted) {
+    annotate("segment", x = x, y = y, xend = xend, yend = yend,
+             colour = colour, linewidth = 0.4,
+             arrow = arrow(length = unit(0.05, "inches"),
+                           type = "closed"))
+  }
+
+  path <- function(x, y, colour) {
+    annotate("path", x = x, y = y, colour = colour, linewidth = 0.4)
+  }
+
+  # Prevalence at 30 locations in datasets simulated from one model.
+  # The last dataset plays the part of the observed one.
+  set.seed(2026)
+  locations <- cbind(runif(30), runif(30))
+  correlation <- exp(-as.matrix(dist(locations)) / 0.3)
+  surface <- -1.4 + 0.6 * t(chol(correlation)) %*%
+    matrix(rnorm(30 * 1001), 30)
+  prevalence <- matrix(rbinom(length(surface), 50, plogis(surface)) / 50,
+                       30)
+  feature <- 100 * apply(prevalence, 2, sd)
+  observed <- feature[1001]
+  simulated <- feature[1:1000]
+  map <- function(k, x, y, colour = "grey75") {
+    d <- data.frame(x = x + 0.05 + 0.6 * locations[, 1],
+                    y = y + 0.05 + 0.6 * locations[, 2],
+                    value = prevalence[, k])
+    list(annotate("rect", xmin = x, xmax = x + 0.7, ymin = y,
+                  ymax = y + 0.7, fill = "white", colour = colour,
+                  linewidth = if (k == 1001) 0.7 else 0.35),
+         geom_point(data = d, aes(x, y, colour = value), size = 0.9))
+  }
+  # A histogram drawn in a rectangle of the page
+  bars <- function(values, observed, limits, x, y, w, h, n) {
+    width <- diff(limits) / n
+    # The bins have an edge at the observed value
+    edges <- observed + width * (-n):n
+    edges <- edges[edges >= limits[1] & edges <= limits[2]]
+    counts <- tabulate(findInterval(values, edges), length(edges))
+    to_x <- function(v) x + w * (v - limits[1]) / diff(limits)
+    d <- data.frame(xmin = to_x(head(edges, -1)),
+                    xmax = to_x(edges[-1]),
+                    ymax = y + h * head(counts, -1) / max(counts),
+                    above = head(edges, -1) >= observed - 1e-9)
+    list(annotate("rect", xmin = d$xmin, xmax = d$xmax, ymin = y,
+                  ymax = d$ymax, fill = ifelse(d$above, above, below),
+                  colour = "white", linewidth = 0.15),
+         annotate("segment", x = x, xend = x + w, y = y, yend = y,
+                  colour = muted, linewidth = 0.3),
+         annotate("segment", x = to_x(observed), xend = to_x(observed),
+                  y = y, yend = y + 1.08 * h, colour = line,
+                  linewidth = 0.8))
+  }
+  # Simulated features with a normal distribution, for the readings
+  normal <- qnorm(ppoints(4000))
+  reading <- function(k, observed, title, meaning) {
+    x <- 0.95 + 1.25 * (k - 1)
+    list(bars(normal, observed, c(-3.4, 3.4), x, 0.1, 1.1, 0.75, 33),
+         txt(x, 1.27, title, 2.4, ink, "bold", 0),
+         txt(x, 1.08, meaning, 2.2, muted, hjust = 0))
+  }
+  centres <- c(1.3, 2.1, 3)
+  limits <- c(3, 21)
+  observed_x <- 0.95 + 3.6 * (observed - limits[1]) / diff(limits)
+  label <- function(y, text) txt(0, y, text, 2.4, muted, hjust = 0)
+  ggplot() +
+    annotate("rect", xmin = 0.95, xmax = 3.35, ymin = 5.05, ymax = 5.3,
+             fill = "white", colour = muted, linewidth = 0.35) +
+    txt(2.15, 5.175, "Fitted model", 2.7) +
+    arr(1.3, 5.02, 1.3, 4.82) + arr(2.1, 5.02, 2.1, 4.82) +
+    arr(3, 5.02, 3, 4.82) +
+    map(1, 0.95, 4.08) + map(2, 1.75, 4.08) +
+    map(1000, 2.65, 4.08) +
+    txt(2.55, 4.43, "...", 3.4, muted) +
+    map(1001, 3.85, 4.08, line) +
+    txt(c(centres, 4.2), 3.98,
+        c("Dataset 1", "Dataset 2", "Dataset 1,000", "Observed data"),
+        2.2, c(rep(ink, 3), line)) +
+    arr(1.3, 3.88, 1.3, 3.66) + arr(2.1, 3.88, 2.1, 3.66) +
+    arr(3, 3.88, 3, 3.66) + arr(4.2, 3.88, 4.2, 3.66, line) +
+    txt(c(centres, 4.2), 3.56,
+        sprintf("%.1f", c(feature[c(1, 2, 1000)], observed)), 2.7,
+        c(rep(ink, 3), line), "bold") +
+    txt(2.55, 3.56, "...", 3.4, muted) +
+    path(c(1.3, 1.3, 3, 3), c(3.45, 3.4, 3.4, 3.45), muted) +
+    arr(2.15, 3.4, 2.15, 3.06) +
+    path(c(4.2, 4.2, observed_x), c(3.45, 3.27, 3.27), line) +
+    arr(observed_x, 3.27, observed_x, 3.12, line) +
+    bars(simulated, observed, limits, 0.95, 1.85, 3.6, 1.15, 45) +
+    txt(0.95 + 3.6 * (c(5, 10, 15, 20) - limits[1]) / diff(limits),
+        1.76, c("5", "10", "15", "20"), 2.1, muted) +
+    txt(2.75, 1.6, "SD of prevalence (percentage points)", 2.3) +
+    txt(4.55, 2.75,
+        sprintf(paste0("%.0f%% of the simulated\nvalues at or above\n",
+                       "the observed one"),
+                100 * mean(simulated >= observed)),
+        2.3, ink, hjust = 1) +
+    reading(1, qnorm(0.98, lower.tail = FALSE), "98% at or above",
+            "simulated values\ntoo high") +
+    reading(2, 0, "50% at or above",
+            "simulated values around\nthe observed one") +
+    reading(3, qnorm(0.02, lower.tail = FALSE), "2% at or above",
+            "simulated values\ntoo low") +
+    label(4.43, "Simulate\ndatasets") +
+    label(3.56, "Calculate\nthe feature") +
+    label(2.45, "Compare with\nthe observed\nvalue") +
+    label(0.55, "Read the\npercentage") +
+    scale_colour_gradient(low = "#E3C582", high = "#347B87",
+                          guide = "none") +
+    coord_equal(xlim = c(-0.02, 4.63), ylim = c(0, 5.35),
+                expand = FALSE) +
+    theme_void()
+}
+
 save_prediction_figures <- function() {
   joint <- draw_joint_prediction_illustration()
   ggsave("figures/joint-versus-marginal.png", joint, width = 5.6,
@@ -282,6 +495,16 @@ save_prediction_figures <- function() {
          height = 7.02, dpi = 300, bg = "white")
   ggsave("figures/prediction-workflow.pdf", workflow, width = 4.65,
          height = 7.02, device = cairo_pdf, bg = "white")
+  validation <- draw_validation_frame()
+  ggsave("figures/validation-frame.png", validation, width = 4.65,
+         height = 3.9, dpi = 300, bg = "white")
+  ggsave("figures/validation-frame.pdf", validation, width = 4.65,
+         height = 3.9, device = cairo_pdf, bg = "white")
+  check <- draw_predictive_check()
+  ggsave("figures/predictive-check.png", check, width = 4.65,
+         height = 5.35, dpi = 300, bg = "white")
+  ggsave("figures/predictive-check.pdf", check, width = 4.65,
+         height = 5.35, device = cairo_pdf, bg = "white")
 }
 
 ## ------------------------------------------------------------
@@ -488,7 +711,7 @@ anopheles_prediction <- predict(an_fit,
                                 messages = FALSE)
 saveRDS(anopheles_prediction, "data/anopheles_prediction.rds")
 
-## 4.3: Anopheles gambiae mean catch with parameter uncertainty
+## 4.3: Anopheles gambiae mean count with parameter uncertainty
 ##    -> data/anopheles_uncertain.rds
 anopheles_uncertain <- predict(an_fit,
                                newdata = anopheles_grid,
@@ -505,36 +728,119 @@ saveRDS(anopheles_uncertain, "data/anopheles_uncertain.rds")
 library(dplyr)
 
 ## ------------------------------------------------------------
-## 5. Cross-validation: fit M0/M1, run assess_prediction with regularized
-##    subsampling and clustering splits (AnPIT + CRPS + SCRPS)
-##    -> data/regularized.rds (regularized)
-##    -> data/cluster.rds     (cluster)
+## 5. Cross-validation of Section 4.4
+##    -> data/liberia_cv_fits.rds (fit_m0, fit_m2, fit_noise)
+##    -> data/liberia_cv_loo.rds (liberia_loo)
+##    -> data/liberia_cv_clusters.rds (liberia_clusters)
+##    -> data/liberia_cv_refit.rds (liberia_loo_fixed, liberia_loo_refit)
+##    -> data/liberia_cv_noise.rds (noise_differences)
+##    -> data/liberia_fit_without_low.rds (fit_without_low)
+##    -> data/liberia_prediction_without_low.rds (prediction_without_low)
+## The predictive check and the test sets of Section 4.4 take
+## seconds and are computed in the chapter itself.
 ## ------------------------------------------------------------
-set.seed(123)
-M0_fit <- glgpm(npos ~ gp(),
+# Intercept only
+fit_m0 <- glgpm(npos ~ gp(),
                 denominator = ntest, data = liberia,
-                distance_crs = 32629,
+                distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
 
-M1_fit <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + gp(),
+# Linear spline of elevation with a change of slope at 150 metres
+fit_m2 <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + gp(),
                 denominator = ntest, data = liberia,
-                distance_crs = 32629,
+                distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
 
-# The default metrics = c("PIT", "CRPS", "SCRPS") computes all three
-# diagnostics in one pass, which is what is saved here.
-regularized <-
-  assess_prediction(list(M0 = M0_fit, M1 = M1_fit),
-                    method = "regularized", min_dist = 20,
-                    size = 9, iter = 10, messages = FALSE)
+# Add four covariates of independent standard normal noise
+add_noise <- function(data, seed) {
+  set.seed(seed)
+  noise <- matrix(rnorm(4 * nrow(data)), ncol = 4,
+                  dimnames = list(NULL, paste0("noise", 1:4)))
+  cbind(data, noise)
+}
 
-saveRDS(regularized, file = "data/regularized.rds")
+# Log elevation and the noise
+fit_noise <- glgpm(npos ~ log(elevation) + noise1 + noise2 +
+                     noise3 + noise4 + gp(),
+                   denominator = ntest,
+                   data = add_noise(liberia, seed = 2026),
+                   distance_crs = 32629, seed = 2026,
+                   family = "binomial", messages = FALSE)
+saveRDS(list(fit_m0 = fit_m0, fit_m2 = fit_m2,
+             fit_noise = fit_noise), "data/liberia_cv_fits.rds")
 
-cluster <-
-  assess_prediction(list(M0 = M0_fit, M1 = M1_fit),
-                    method = "cluster", fold = 10, messages = FALSE)
+# M1 refitted without the villages with prevalence below 5%, and its
+# predictions over the grid of Section 4.2
+other_villages <- liberia[liberia$npos / liberia$ntest >= 0.05, ]
+fit_without_low <- glgpm(npos ~ log(elevation) + gp(),
+                         denominator = ntest, data = other_villages,
+                         distance_crs = 32629, seed = 2026,
+                         family = "binomial", messages = FALSE)
+saveRDS(fit_without_low, "data/liberia_fit_without_low.rds")
+prediction_without_low <- predict(fit_without_low,
+                                  newdata = liberia_grid,
+                                  joint = FALSE,
+                                  summaries = c("mean",
+                                                "interval_width",
+                                                "exceedance"),
+                                  thresholds = 0.2,
+                                  seed = 2026,
+                                  messages = FALSE)
+saveRDS(prediction_without_low,
+        "data/liberia_prediction_without_low.rds")
 
-saveRDS(cluster, file = "data/cluster.rds")
+liberia_models <- list(M0 = fit_m0, M1 = fit_liberia, M2 = fit_m2)
+
+# Test sets of one village, and of ten spatial clusters of villages
+loo_sets <- create_test_sets(liberia, method = "leave_one_out")
+cluster_sets <- create_test_sets(liberia, method = "cluster",
+                                 n_sets = 10, seed = 2026)
+
+# Leave-one-out, with the parameters estimated again in each
+# training set
+liberia_loo <- assess_prediction(liberia_models, loo_sets,
+                                 refit = TRUE, seed = 2026,
+                                 messages = FALSE)
+saveRDS(liberia_loo, "data/liberia_cv_loo.rds")
+
+# Ten spatial clusters
+liberia_clusters <- assess_prediction(liberia_models, cluster_sets,
+                                      refit = TRUE, seed = 2026,
+                                      messages = FALSE)
+saveRDS(liberia_clusters, "data/liberia_cv_clusters.rds")
+
+# Leave-one-out with the parameters fixed, and with them refitted
+all_models <- c(liberia_models, list(M3 = fit_noise))
+liberia_loo_fixed <- assess_prediction(all_models, loo_sets,
+                                       refit = FALSE, seed = 2026,
+                                       messages = FALSE)
+liberia_loo_refit <- assess_prediction(all_models, loo_sets,
+                                       refit = TRUE, seed = 2026,
+                                       messages = FALSE)
+saveRDS(list(fixed = liberia_loo_fixed, refit = liberia_loo_refit),
+        "data/liberia_cv_refit.rds")
+
+# Difference of the mean CRPS from M1 for one set of noise covariates
+noise_difference <- function(seed) {
+  data <- add_noise(liberia, seed)
+  fit_model <- function(formula) {
+    glgpm(formula, denominator = ntest, data = data,
+          distance_crs = 32629, seed = 2026, family = "binomial",
+          messages = FALSE)
+  }
+  models <- list(
+    M1 = fit_model(npos ~ log(elevation) + gp()),
+    M3 = fit_model(npos ~ log(elevation) + noise1 + noise2 +
+                     noise3 + noise4 + gp())
+  )
+  sapply(c(fixed = FALSE, refitted = TRUE), function(refit) {
+    result <- assess_prediction(models, loo_sets, refit = refit,
+                                seed = 2026, messages = FALSE)
+    summary(result, reference = "M1")["M3", "CRPS_difference"]
+  })
+}
+noise_differences <- sapply(3000 + 1:20, noise_difference)
+saveRDS(noise_differences, "data/liberia_cv_noise.rds")
 
 ## ------------------------------------------------------------
 ## 6. "True model" for the simulation study
