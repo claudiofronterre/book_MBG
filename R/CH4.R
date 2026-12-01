@@ -518,24 +518,29 @@ library(terra)
 library(elevatr)
 library(geobounds)
 
+# Distance in km from points to the coastline saved by R/CH2.R,
+# computed in longitude and latitude as in Chapters 2 and 3
+coastline <- readRDS("data/ne_10m_coastline.rds")
+coast_distance_km <- function(points) {
+  points <- st_transform(points, crs = 4326)
+  nearest <- st_nearest_feature(points, coastline)
+  as.numeric(st_distance(points, coastline[nearest, ],
+                         by_element = TRUE)) / 1000
+}
+
 data(liberia)
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
+liberia$coast_km <- coast_distance_km(liberia)
 fit_liberia <- readRDS("data/fit_Liberia.rds")
 an_fit <- readRDS("data/an_fit.rds")
 
-## Liberia prediction grid with elevation
+## Liberia prediction grid with the distance to the coast
 ##    -> data/liberia_grid.rds
 liberia_adm0 <- readRDS("data/lbr_adm0_geoboundaries.rds") |>
   st_transform(crs = 32629)
 liberia_grid <- create_grid(liberia_adm0, spacing = 5,
                             distance_units = "km", keep = "overlap")
-
-# SRTM elevation prepared in Chapter 2, the source of the survey elevations
-liberia_elev <- rast("data/lbr_elevation_srtm.tif")
-liberia_elev[liberia_elev <= 0] <- NA
-extraction_points <- st_transform(liberia_grid, crs(liberia_elev))
-liberia_grid$elevation <- extract(liberia_elev, extraction_points,
-                                  search_radius = 5000)[[2]]
+liberia_grid$coast_km <- coast_distance_km(liberia_grid)
 
 saveRDS(liberia_grid, "data/liberia_grid.rds")
 
@@ -557,12 +562,16 @@ saveRDS(liberia_prediction, "data/liberia_prediction.rds")
 
 ## 4.2: fixed versus propagated parameter uncertainty
 ##    -> data/liberia_parameter_uncertainty.rds
+# 20,000 predictive draws (about 7 GB of memory), so that the widths
+# are compared location by location without Monte Carlo noise
 prediction_summaries <- c("mean", "lower", "upper", "interval_width")
+more_draws <- set_control_mcmc(n_draws = 20000)
 liberia_fixed <- predict(fit_liberia,
                          newdata = liberia_grid,
                          joint = FALSE,
                          summaries = prediction_summaries,
                          level = 0.95,
+                         control_mcmc = more_draws,
                          seed = 2026,
                          messages = FALSE)
 liberia_uncertain <- predict(fit_liberia,
@@ -571,7 +580,8 @@ liberia_uncertain <- predict(fit_liberia,
                              summaries = prediction_summaries,
                              level = 0.95,
                              parameter_uncertainty = TRUE,
-                             parameter_draws = 50,
+                             parameter_draws = 200,
+                             control_mcmc = more_draws,
                              seed = 2026,
                              messages = FALSE)
 saveRDS(list(fixed = liberia_fixed, propagated = liberia_uncertain),
@@ -644,12 +654,7 @@ county_grid$adults[is.na(county_grid$adults)] <- 0
 
 # Adults in thousands, so that weighted sums are in thousands
 county_grid$adults <- county_grid$adults / 1000
-county_points <- st_transform(county_grid, crs(liberia_elev))
-county_grid$elevation <- extract(liberia_elev, county_points,
-                                 search_radius = 5000)[[2]]
-
-# Drop the few coastal cells beyond the extent of the elevation raster
-county_grid <- county_grid[!is.na(county_grid$elevation), ]
+county_grid$coast_km <- coast_distance_km(county_grid)
 saveRDS(county_grid, "data/liberia_county_grid.rds")
 
 liberia_county_area <- predict(fit_liberia,
@@ -745,8 +750,9 @@ fit_m0 <- glgpm(npos ~ gp(),
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
 
-# Linear spline of elevation with a change of slope at 150 metres
-fit_m2 <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + gp(),
+# Linear spline of the distance to the coast with a change of slope
+# at 40 km
+fit_m2 <- glgpm(npos ~ coast_km + pmax(coast_km - 40, 0) + gp(),
                 denominator = ntest, data = liberia,
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
@@ -759,8 +765,8 @@ add_noise <- function(data, seed) {
   cbind(data, noise)
 }
 
-# Log elevation and the noise
-fit_noise <- glgpm(npos ~ log(elevation) + noise1 + noise2 +
+# Log distance to the coast and the noise
+fit_noise <- glgpm(npos ~ log(coast_km) + noise1 + noise2 +
                      noise3 + noise4 + gp(),
                    denominator = ntest,
                    data = add_noise(liberia, seed = 2026),
@@ -772,7 +778,7 @@ saveRDS(list(fit_m0 = fit_m0, fit_m2 = fit_m2,
 # M1 refitted without the villages with prevalence below 5%, and its
 # predictions over the grid of Section 4.2
 other_villages <- liberia[liberia$npos / liberia$ntest >= 0.05, ]
-fit_without_low <- glgpm(npos ~ log(elevation) + gp(),
+fit_without_low <- glgpm(npos ~ log(coast_km) + gp(),
                          denominator = ntest, data = other_villages,
                          distance_crs = 32629, seed = 2026,
                          family = "binomial", messages = FALSE)
@@ -829,8 +835,8 @@ noise_difference <- function(seed) {
           messages = FALSE)
   }
   models <- list(
-    M1 = fit_model(npos ~ log(elevation) + gp()),
-    M3 = fit_model(npos ~ log(elevation) + noise1 + noise2 +
+    M1 = fit_model(npos ~ log(coast_km) + gp()),
+    M3 = fit_model(npos ~ log(coast_km) + noise1 + noise2 +
                      noise3 + noise4 + gp())
   )
   sapply(c(fixed = FALSE, refitted = TRUE), function(refit) {
@@ -865,6 +871,11 @@ saveRDS(true_model, file = "data/fit_sp_lib.rds")
 ## ------------------------------------------------------------
 shp <- readRDS("data/lbr_adm0_geoboundaries.rds")
 shp <- st_transform(shp, crs = 32629)
+
+# SRTM elevation prepared in Chapter 2. The true model of the
+# simulation study keeps elevation
+liberia_elev <- rast("data/lbr_elevation_srtm.tif")
+liberia_elev[liberia_elev <= 0] <- NA
 
 sim_pred_grid <- create_grid(shp, spacing = 5)
 sim_pred_grid$elevation <- terra::extract(liberia_elev,

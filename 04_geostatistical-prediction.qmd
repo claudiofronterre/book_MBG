@@ -112,18 +112,32 @@ library(dplyr)
 library(ggplot2)
 library(patchwork)
 library(lme4)
+library(rnaturalearth)
 library(RiskMap)
 ```
 
-We then refit the model of @sec-liberia-estim1, which uses log elevation and a spatial Gaussian process, with no nugget.
+We then refit the model of @sec-liberia-estim1, which uses the log of the distance to the coast and a spatial Gaussian process, with no nugget.
+The distance is computed as in @sec-coast-distance.
 
 ```{r}
 #| label: refit-liberia-model
 #| eval: false
-# Refit the river blindness model from Chapter 3
 data(liberia)
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
-fit_liberia <- glgpm(npos ~ log(elevation) + gp(),
+
+# Download the coastline of the world from Natural Earth
+coastline <- ne_download(scale = 10, type = "coastline",
+                         category = "physical",
+                         returnclass = "sf")
+
+# Distance in km from each village to the nearest line of the coastline
+nearest <- st_nearest_feature(liberia, coastline)
+liberia$coast_km <- as.numeric(st_distance(liberia,
+                                           coastline[nearest, ],
+                                           by_element = TRUE)) / 1000
+
+# Refit the river blindness model from Chapter 3
+fit_liberia <- glgpm(npos ~ log(coast_km) + gp(),
                      denominator = ntest, data = liberia,
                      distance_crs = 32629,
                      seed = 2026,
@@ -131,17 +145,22 @@ fit_liberia <- glgpm(npos ~ log(elevation) + gp(),
                      family = "binomial")
 ```
 
-Next, we prepare the study boundary, a regular prediction grid and elevation values at the grid locations.
+Next, we prepare the study boundary, a regular prediction grid and the distance to the coast at the grid locations.
 The `newdata` argument of `predict()` takes these locations and covariates together in one spatial object, so their rows remain aligned.
 We add the covariates as new columns of the grid created by `create_grid()`, which keeps the record of its cells and study boundary that later calculations and maps use.
-For elevation we use the SRTM raster prepared in Chapter 2 (@fig-rgee-elevation), which is also the source of the elevations recorded for the surveyed villages.
-Predicting with a covariate from a different source than the one used to fit the model would introduce an avoidable inconsistency.
+We compute the distance to the coast at the grid locations in the same way and from the same coastline as at the villages.
+Predicting with a covariate computed differently from the one used to fit the model would introduce an avoidable inconsistency.
 
 ```{r}
 #| label: load-chapter-4-results
 #| include: false
 data(liberia)
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
+coastline <- readRDS("data/ne_10m_coastline.rds")
+nearest <- st_nearest_feature(liberia, coastline)
+liberia$coast_km <- as.numeric(st_distance(liberia,
+                                           coastline[nearest, ],
+                                           by_element = TRUE)) / 1000
 fit_liberia <- readRDS("data/fit_Liberia.rds")
 liberia_adm0 <- readRDS("data/lbr_adm0_geoboundaries.rds") |>
   st_transform(crs = 32629)
@@ -192,14 +211,13 @@ liberia_adm0 <- gb_get_adm0("Liberia") |>
 liberia_grid <- create_grid(liberia_adm0, spacing = 5,
                             distance_units = "km", keep = "overlap")
 
-# Import the SRTM elevation raster and mask non-positive values
-liberia_elev <- rast("data/lbr_elevation_srtm.tif")
-liberia_elev[liberia_elev <= 0] <- NA
-
-# Extract elevation at the grid locations, in the raster's CRS
-extraction_points <- st_transform(liberia_grid, crs(liberia_elev))
-liberia_grid$elevation <- extract(liberia_elev, extraction_points,
-                                  search_radius = 5000)[[2]]
+# Distance in km to the coast, in longitude and latitude as for the
+# villages
+grid_lonlat <- st_transform(liberia_grid, crs = 4326)
+nearest <- st_nearest_feature(grid_lonlat, coastline)
+liberia_grid$coast_km <- as.numeric(st_distance(grid_lonlat,
+                                                coastline[nearest, ],
+                                                by_element = TRUE)) / 1000
 ```
 
 The prediction locations are spaced 5 km apart.
@@ -207,11 +225,8 @@ A finer grid gives a finer representation of the surface, at greater computation
 It does not add information to the survey data.
 With `keep = "overlap"`, the grid also includes cells along the coast and the borders whose centres lie just outside the country.
 They matter when we add up population later in the chapter, and maps clip them to the boundary.
-The elevation raster has no values outside Liberia, so for these cells `search_radius = 5000` takes the elevation of the nearest land cell within one grid spacing.
-We first set the few shoreline cells recorded at 0 m or below to missing, because the model uses the logarithm of elevation.
-In Chapter 2 we cautioned against borrowing a value across a coastline for a survey location.
-Here the value describes the part of a prediction cell that lies on land, which is the part these cells contribute to the population totals.
-The elevation raster and extraction points must use the same coordinate reference system.
+For a cell whose centre lies in the sea, `st_distance()` gives the distance from the centre to the shore, as for a point equally far inland.
+Its land part lies within a few kilometres of the shore, which is the part these cells contribute to the population totals.
 
 We use marginal prediction because our immediate goal is to summarise prevalence separately at each grid location.
 The following call also retains the spatial draws so that we can inspect a predictive distribution.
@@ -325,9 +340,9 @@ The fixed covariate contribution and spatial effect can also be examined separat
 
 For the Liberia model of @sec-pred-samples, the prevalence target is
 $$
-T(x)=\operatorname{logit}^{-1}\{\beta_0+\beta_1\log e(x)+S(x)\},
+T(x)=\operatorname{logit}^{-1}\{\beta_0+\beta_1\log d(x)+S(x)\},
 $$ {#eq-rb-prev-target}
-where $e(x)$ is elevation in metres.
+where $d(x)$ is the distance in kilometres from $x$ to the coast.
 The binomial inverse link is already part of `fit_liberia`, so the earlier `predict()` call has calculated the prevalence summaries without requiring us to supply the logistic transformation again.
 The requested summaries have the following interpretation.
 
@@ -344,7 +359,7 @@ The result is built with the ggplot2 and patchwork packages, so we can add layer
 ```{r}
 #| label: fig-lb-maps
 #| fig-width: 6
-#| fig-asp: 1.2
+#| fig-asp: 1.05
 #| out-width: "100%"
 #| fig-cap: "Predicted nodule prevalence in Liberia, conditional on the estimated model parameters, with the surveyed villages. The maps show the predictive mean (top left), the width of the 95% prediction interval (top right), the coefficient of variation (bottom left) and the probability that prevalence exceeds 20% (bottom right)."
 plot_prediction(liberia_prediction,
@@ -375,7 +390,7 @@ At the tenth of grid locations with the largest coefficient of variation, the me
 The exceedance map answers a different question from the mean map.
 It shows how strongly the fitted model and data support prevalence above 20% at each location, rather than simply whether the predicted mean exceeds 20%.
 
-The prediction combines the fixed effects, $\beta_0 + \beta_1 \log e(x)$, and the spatial effect, $S(x)$, on the log-odds scale.
+The prediction combines the fixed effects, $\beta_0 + \beta_1 \log d(x)$, and the spatial effect, $S(x)$, on the log-odds scale.
 Mapping them side by side shows how much of the geographical variation each explains.
 We centre the fixed effects on their average across the grid, because the intercept only shifts the whole surface, and the spatial effect already has mean zero.
 With a common colour scale, the two maps then compare variation with variation.
@@ -385,7 +400,7 @@ With a common colour scale, the two maps then compare variation with variation.
 #| fig-width: 4.65
 #| fig-asp: 0.6
 #| out-width: "100%"
-#| fig-cap: "Components of the predicted log-odds of nodule prevalence in Liberia, on a common colour scale, with the fixed effects of log elevation, centred on their average (left), and the predictive mean of the spatial effect (right)."
+#| fig-cap: "Components of the predicted log-odds of nodule prevalence in Liberia, on a common colour scale, with the fixed effects of the log distance to the coast, centred on their average (left), and the predictive mean of the spatial effect (right)."
 # Centre the fixed effects on their average across the grid
 components <- liberia_prediction
 components$predictions$fixed <- components$predictions$fixed -
@@ -399,10 +414,9 @@ plot_prediction(components, quantity = c("fixed", "spatial"),
                 limits = component_limits)
 ```
 
-In @fig-lb-components, elevation produces a broad gradient from the coast inland.
-Elevation, taken at the centre of each 5 km cell, can change sharply between neighbouring cells, so the single cells that stand out in the predicted maps are mostly hills or low ground.
-The spatial effect is smoother and adds clusters of higher and lower prevalence than elevation alone would predict.
-Where the spatial effect is close to zero, either the data agree with the elevation trend or there are too few data nearby to suggest otherwise.
+In @fig-lb-components, the distance to the coast produces a gradient from the coast inland, steepest close to the sea because the model uses its logarithm.
+The spatial effect adds clusters of higher and lower prevalence than the distance to the coast alone would predict.
+Where the spatial effect is close to zero, either the data agree with the trend in the distance to the coast or there are too few data nearby to suggest otherwise.
 
 ::: callout-note
 ## How many predictive draws are enough?
@@ -442,7 +456,7 @@ The data then say less about $S(x)$ than they say at almost any sampled location
 The second kind concerns the covariates.
 Where a covariate lies outside the range observed in the data, predictions rely on extending the fitted relationship beyond the conditions from which it was estimated.
 The check should be made on the scale used by the model.
-The Liberia model uses the logarithm of elevation, so a few metres below the lowest surveyed village is a large step on the model's scale.
+The Liberia model uses the logarithm of the distance to the coast, so a few hundred metres closer to the sea than the nearest village is a large step on the model's scale.
 A combination of covariates can also be unusual even when each covariate is within its range, which the leverage of the location in the fixed-effects regression detects.
 Plug-in prediction intervals do not widen in either case, because they treat the regression coefficients as known.
 
@@ -474,8 +488,8 @@ plot_extrapolation(liberia_extrapolation,
 #| include: false
 covariate_cells <- liberia_extrapolation$covariates_outside > 0
 low_cells <- covariate_cells &
-  log(liberia_grid$elevation) < attr(liberia_extrapolation,
-                                     "covariate_ranges")[1, 1]
+  log(liberia_grid$coast_km) < attr(liberia_extrapolation,
+                                    "covariate_ranges")[1, 1]
 spatial_unexplained <- liberia_extrapolation$spatial_unexplained
 spatial_cells <- liberia_extrapolation$extrapolation %in%
   c("Spatial", "Spatial and covariate")
@@ -492,9 +506,9 @@ In @fig-lb-extrapolation, the share of the spatial variance left unexplained ran
 Even at the surveyed villages themselves the data leave a median of `r round(100 * median(village_extrapolation$spatial_unexplained))`%, because the results of about `r round(mean(liberia$ntest))` people tested in each village determine its spatial effect only in part.
 The share is highest in the gaps between clusters of villages and along parts of the border.
 The threshold is `r round(100 * attr(liberia_extrapolation, "spatial_threshold"), 1)`%, and the `r sum(spatial_cells)` grid locations above it (`r round(100 * mean(spatial_cells), 1)`% of the grid) lie `r flagged_distance[1]` to `r flagged_distance[2]` km from the nearest village, whereas half of the grid lies within `r round(median(village_distance))` km of one.
-Elevation lies outside its observed range at `r sum(covariate_cells)` locations, `r sum(low_cells)` of them below the lowest surveyed village along the coast and the remaining `r sum(covariate_cells) - sum(low_cells)` above the highest, in the northern highlands.
+The distance to the coast lies outside its observed range at `r sum(covariate_cells)` locations, `r sum(low_cells)` of them along the coast, closer to the sea than any surveyed village, and the remaining `r sum(covariate_cells) - sum(low_cells)` further inland than the most inland village, in the north-east.
 Predictions in these areas should be reported with this caveat or supported with additional data.
-That means further surveys where the data are sparse, and caution about the form of the elevation effect where the covariate is extrapolated.
+That means further surveys where the data are sparse, and caution about the form of the effect of the distance to the coast where it is extrapolated.
 
 ### Accounting for uncertainty in the model parameters {#sec-pred-parameter-uncertainty}
 
@@ -513,7 +527,8 @@ The sampling-distribution perspective connects to the confidence intervals and p
 
 We compare both approaches on the same Liberia grid, using the same fitted model, seed and total number of predictive draws.
 We request 95% prediction intervals as well as their widths.
-The second call uses 50 parameter draws.
+Because we compare the widths location by location, both calls use 20,000 predictive draws, ten times the 2,000 stored in `fit_liberia`, and the second call spreads them over 200 parameter draws.
+With 2,000 draws, the width at a location changes by 0.3 to 0.5 percentage points from one seed to another, which would hide much of the difference between the two predictions.
 These Monte Carlo budgets control numerical precision and should be checked for stability in a substantive analysis.
 
 ```{r}
@@ -521,76 +536,93 @@ These Monte Carlo budgets control numerical precision and should be checked for 
 #| eval: false
 prediction_summaries <- c("mean", "lower", "upper", "interval_width")
 
+# 20,000 predictive draws, for a precise width at each location
+more_draws <- set_control_mcmc(n_draws = 20000)
+
 # Predict with the parameters fixed at their estimates
 liberia_fixed <- predict(fit_liberia,
                          newdata = liberia_grid,
                          joint = FALSE,
                          summaries = prediction_summaries,
                          level = 0.95,
+                         control_mcmc = more_draws,
                          seed = 2026,
                          messages = FALSE)
 
-# Predict again, propagating uncertainty from 50 parameter draws
+# Predict again, propagating uncertainty from 200 parameter draws
 liberia_uncertain <- predict(fit_liberia,
                              newdata = liberia_grid,
                              joint = FALSE,
                              summaries = prediction_summaries,
                              level = 0.95,
                              parameter_uncertainty = TRUE,
-                             parameter_draws = 50,
+                             parameter_draws = 200,
+                             control_mcmc = more_draws,
                              seed = 2026,
                              messages = FALSE)
 ```
 
-We compare the two predictions location by location, marking the locations below the lowest surveyed village, where the elevation effect is extrapolated (@sec-extrapolation).
+We compare the two predictions location by location, through the percentage by which propagating parameter uncertainty widens the interval at each grid location, and plot it against the distance to the coast, the covariate of the model.
 
 ```{r}
 #| label: fig-liberia-parameter-uncertainty
-#| fig-width: 4.5
-#| fig-asp: 0.9
-#| out-width: "70%"
-#| fig-cap: "Width of the 95% prediction interval for nodule prevalence at each Liberia grid location, with the parameters fixed at their estimates and with parameter uncertainty propagated. The dashed line marks equal widths."
-# Interval widths in percentage points, one row per grid location
-widths <- data.frame(
-  fixed = 100 * liberia_fixed$predictions$response_interval_width,
-  propagated = 100 *
-    liberia_uncertain$predictions$response_interval_width,
-  elevation = ifelse(liberia_grid$elevation < min(liberia$elevation),
-                     "Below the lowest village", "Other locations")
-)
+#| fig-width: 5.5
+#| fig-asp: 0.75
+#| out-width: "80%"
+#| fig-cap: "Increase in the width of the 95% prediction interval for nodule prevalence when parameter uncertainty is propagated, at each Liberia grid location, against its distance to the coast on a logarithmic scale. The shaded band is the range of the distances of the surveyed villages, which are marked at the bottom, and the dotted line is the distance of the typical village."
+# Distance to the coast of the typical village, on the log scale
+typical_km <- exp(mean(log(liberia$coast_km)))
 
-ggplot(arrange(widths, desc(elevation)),
-       aes(x = fixed, y = propagated, colour = elevation)) +
-  geom_point(size = 0.7, alpha = 0.6) +
-  geom_abline(linetype = "dashed") +
-  scale_colour_manual(values = c("#C05A1E", "grey65")) +
-  coord_equal() +
-  labs(x = "Fixed parameters (pp)", y = "Propagated uncertainty (pp)",
-       colour = NULL) +
-  theme_minimal() +
-  theme(legend.position = "top")
+# Percentage increase in the interval width at each grid location
+width_ratio <- liberia_uncertain$predictions$response_interval_width /
+  liberia_fixed$predictions$response_interval_width
+widths <- data.frame(coast_km = liberia_grid$coast_km,
+                     increase = 100 * (width_ratio - 1))
+
+km_breaks <- c(0.03, 0.1, 0.3, 1, 3, 10, 30, 100, 300)
+ggplot(widths, aes(x = coast_km, y = increase)) +
+  annotate("rect", xmin = min(liberia$coast_km),
+           xmax = max(liberia$coast_km),
+           ymin = -Inf, ymax = Inf, fill = "grey93") +
+  geom_point(size = 0.6, colour = "#C05A1E", alpha = 0.4) +
+  geom_rug(data = liberia, aes(x = coast_km), sides = "b",
+           colour = "grey30", inherit.aes = FALSE) +
+  geom_vline(xintercept = typical_km, linetype = "dotted") +
+  scale_x_log10(breaks = km_breaks, labels = km_breaks) +
+  labs(x = "Distance to the coast (km)",
+       y = "Increase in interval width (%)") +
+  theme_minimal()
 ```
 
 ```{r}
 #| label: parameter-uncertainty-summary
 #| include: false
-width_ratio <- liberia_uncertain$predictions$response_interval_width /
-  liberia_fixed$predictions$response_interval_width
 mean_change <- 100 * (liberia_uncertain$predictions$response_mean -
                         liberia_fixed$predictions$response_mean)
-below_villages <- liberia_grid$elevation < min(liberia$elevation)
+below_villages <- liberia_grid$coast_km < min(liberia$coast_km)
 percent_change <- function(ratio) round(100 * (median(ratio) - 1))
+
+# Locations within a factor of 1.5 of the typical distance
+departure <- abs(log(liberia_grid$coast_km / typical_km))
+near_typical <- departure < log(1.5)
+
+# Standard deviation of the fixed effects on the logit scale, where it
+# is smallest
+beta_cov <- vcov(fit_liberia)[1:2, 1:2]
+fixed_sd_min <- sqrt(beta_cov[1, 1] -
+                       beta_cov[1, 2]^2 / beta_cov[2, 2])
 ```
 
-Propagating parameter uncertainty widens the interval at `r round(100 * mean(width_ratio > 1))`% of the locations, and the median width increases by `r percent_change(width_ratio)`%.
-The increase is larger at the `r sum(below_villages)` locations below the lowest surveyed village, at `r round(min(liberia$elevation))` m, where the intervals are typically `r percent_change(width_ratio[below_villages])`% wider, against `r percent_change(width_ratio[!below_villages])`% at the other locations (@fig-liberia-parameter-uncertainty).
-There, log elevation is furthest from that of the typical surveyed village, about `r round(exp(mean(log(liberia$elevation))))` m, so uncertainty about the intercept and the elevation coefficient matters most.
+Propagating parameter uncertainty widens the interval at `r if (all(width_ratio > 1)) "every location" else paste0(round(100 * mean(width_ratio > 1)), "% of the locations")`, and the median width increases by `r percent_change(width_ratio)`%.
+@fig-liberia-parameter-uncertainty shows that the increase depends on the distance to the coast.
+Within a factor of 1.5 of the distance of the typical surveyed village, about `r round(typical_km)` km from the sea, the intervals are a median of `r percent_change(width_ratio[near_typical])`% wider.
+There the overall level of prevalence is uncertain, because 90 villages whose prevalences are spatially correlated say less about it than 90 independent villages would, and the fixed effects have a standard deviation of at least `r round(fixed_sd_min, 2)` on the logit scale.
+Closer to the sea, the log distance departs further from that of the typical village, uncertainty about the coefficient of the distance matters more, and the increase grows.
+It is largest at the `r sum(below_villages)` locations closer to the sea than the nearest surveyed village, `r round(1000 * min(liberia$coast_km))` m from it, where the intervals are typically `r percent_change(width_ratio[below_villages])`% wider, against `r percent_change(width_ratio[!below_villages])`% at the other locations.
 Plug-in prediction treats both coefficients as known, so its intervals miss this source of uncertainty.
-Propagating it partly corrects this, although it cannot tell us whether the log-linear form of the elevation effect still holds below the observed range.
+Propagating it partly corrects this, although it cannot tell us whether the log-linear form of the effect still holds closer to the sea than the data.
 The mean prevalence changes by less than `r round(quantile(abs(mean_change), 0.9), 1)` percentage points at 90% of the locations.
 The mean changes because the inverse link is nonlinear and the predictions now average over different parameter values.
-Some intervals become narrower.
-Part of this is Monte Carlo error from a finite number of draws, and part reflects that we are comparing a distribution calculated at one set of estimates with a mixture of distributions over different parameter values.
 
 This choice is separate from marginal versus joint prediction.
 Marginal prediction remains sufficient for the location-specific comparison here.
@@ -823,7 +855,7 @@ A programme deciding where to deliver mass drug administration needs three thing
 The surveys examined adults aged 20 and over, so the prevalence we predict is the prevalence of nodules among adults, and population weights should count adults.
 We use WorldPop estimates of the number of people aged 20 and over in 2011, the year of the survey, at about 1 km.
 As in @sec-population-grid, we sum the counts into 5 km cells and use the cell centres as prediction locations, so that each location carries the number of adults it represents.
-This grid replaces the one built from the national boundary in @sec-pred-samples, and we extract elevation at its locations in the same way.
+This grid replaces the one built from the national boundary in @sec-pred-samples, and we compute the distance to the coast at its locations in the same way.
 
 ```{r}
 #| label: prepare-liberia-adult-grid
@@ -846,13 +878,12 @@ county_grid$adults[is.na(county_grid$adults)] <- 0
 # Adults in thousands, so that weighted sums are in thousands
 county_grid$adults <- county_grid$adults / 1000
 
-# Extract elevation at the new locations, as for the national grid
-county_points <- st_transform(county_grid, crs(liberia_elev))
-county_grid$elevation <- extract(liberia_elev, county_points,
-                                 search_radius = 5000)[[2]]
-
-# Drop the few coastal cells beyond the extent of the elevation raster
-county_grid <- county_grid[!is.na(county_grid$elevation), ]
+# Distance in km to the coast, as for the national grid
+county_lonlat <- st_transform(county_grid, crs = 4326)
+nearest <- st_nearest_feature(county_lonlat, coastline)
+county_grid$coast_km <- as.numeric(st_distance(county_lonlat,
+                                               coastline[nearest, ],
+                                               by_element = TRUE)) / 1000
 ```
 
 The first call below predicts the unweighted county means.
@@ -913,7 +944,6 @@ plot_prediction(liberia_county_area, spatial_scale = "both",
 ```
 
 Aggregation hides the variation within counties that the left map shows.
-The single cells that stand out from their neighbours in that map follow elevation, as in @fig-lb-components.
 A county mean close to 20% can combine areas well above and well below that level, which matters when treatment is planned for smaller units.
 
 The areal summaries are returned as a tidy table in `boundary_summary`, with one row per county, aggregation, quantity and summary.
@@ -1228,11 +1258,11 @@ knitr::include_graphics(if (knitr::is_latex_output()) {
 ```
 
 We apply the check to three models for river blindness in Liberia, which we compare throughout this section.
-They share the binomial distribution and the spatial Gaussian process $S(x)$ of @eq-liberia-geostat-bin-elev, and differ in how prevalence depends on elevation, $e(x)$ in metres.
+They share the binomial distribution and the spatial Gaussian process $S(x)$ of @eq-liberia-geostat-bin-coast, and differ in how prevalence depends on the distance to the coast, $d(x)$ in kilometres.
 
 - $M_0$ has an intercept and no covariate.
-- $M_1$ has the logarithm of elevation. It is the model of the previous sections, `fit_liberia`.
-- $M_2$ has a linear spline of elevation with a change of slope at 150 metres (@eq-lspline-elev-glm).
+- $M_1$ has the logarithm of the distance to the coast. It is the model of the previous sections, `fit_liberia`.
+- $M_2$ has a linear spline of the distance to the coast with a change of slope at 40 km (@eq-lspline-coast-glm).
 
 Chapter 3 left open whether $M_1$ or $M_2$ predicts better (@sec-agg-count-exp).
 
@@ -1245,8 +1275,9 @@ fit_m0 <- glgpm(npos ~ gp(),
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
 
-# Linear spline of elevation with a change of slope at 150 metres
-fit_m2 <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + gp(),
+# Linear spline of the distance to the coast with a change of slope
+# at 40 km
+fit_m2 <- glgpm(npos ~ coast_km + pmax(coast_km - 40, 0) + gp(),
                 denominator = ntest, data = liberia,
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
@@ -1259,9 +1290,9 @@ liberia_models <- list(M0 = fit_m0, M1 = fit_liberia, M2 = fit_m2)
 
 Which features should we compare?
 Each feature asks the model one question, and the check answers only that question.
-The correlation between the empirical logit of prevalence and log elevation asks whether the model reproduces how strongly the two are linearly related.
+The correlation between the empirical logit of prevalence and the log distance to the coast asks whether the model reproduces how strongly the two are linearly related.
 The standard deviation of prevalence asks whether the model makes the villages as different from each other as they are.
-A model with log elevation and $S(x)$ is likely to reproduce both, because the coefficient of log elevation is estimated from that relationship in the data, and the variance of $S(x)$ from how much the villages differ.
+A model with the log distance and $S(x)$ is likely to reproduce both, because the coefficient of the log distance is estimated from that relationship in the data, and the variance of $S(x)$ from how much the villages differ.
 Features like these are most useful to show that a model leaves something out.
 More revealing are features that no single parameter controls, such as the distribution of prevalence across the villages and the variogram of the residuals, which shows the spatial correlation that the covariates leave.
 Features that matter for how the predictions will be used, such as the percentage of villages above a threshold for treatment, can be added to these.
@@ -1276,8 +1307,8 @@ We pass this function in a list with `"distribution"` and `"variogram"`, which a
 # Features of one dataset, observed or simulated
 describe_villages <- function(data) {
   prevalence <- data$npos / data$ntest
-  c("Correlation with log elevation" =
-      cor(elogit(data$npos, data$ntest), log(data$elevation)),
+  c("Correlation with log distance" =
+      cor(elogit(data$npos, data$ntest), log(data$coast_km)),
     "SD of prevalence (pp)" = 100 * sd(prevalence))
 }
 
@@ -1313,19 +1344,19 @@ check_row <- function(model_name, feature) {
 reached <- function(model_name, feature) {
   round(100 * check_row(model_name, feature)$at_or_above, 1)
 }
-correlation <- "Correlation with log elevation"
+correlation <- "Correlation with log distance"
 spread <- "SD of prevalence (pp)"
 ```
 
-In @fig-liberia-predictive-check, only `r reached("M0", correlation)`% of the datasets simulated from $M_0$ have a correlation with log elevation as large as the observed one, `r format(round(check_row("M0", correlation)$observed, 2), nsmall = 2)`, because its surface does not depend on elevation.
+In @fig-liberia-predictive-check, only `r reached("M0", correlation)`% of the datasets simulated from $M_0$ have a correlation with the log distance as large as the observed one, `r format(round(check_row("M0", correlation)$observed, 2), nsmall = 2)`, because its surface does not depend on the distance to the coast.
 The check shows that $M_0$ leaves out a relationship that the data contain.
 $M_1$ and $M_2$ reproduce the correlation, although they give the relationship different shapes.
-$M_1$ makes the logit of prevalence linear in log elevation, and $M_2$ makes it linear in elevation with a change of slope at 150 metres.
+$M_1$ makes the logit of prevalence linear in the log distance, and $M_2$ makes it linear in the distance with a change of slope at 40 km.
 A correlation measures only how strong a linear relationship is, and models with different shapes can reproduce it, so this check cannot tell which shape is right.
-For that we would need a feature that describes the shape, such as the slope of the empirical logit on elevation below and above 150 metres.
+For that we would need a feature that describes the shape, such as the slope of the empirical logit on the distance within and beyond 40 km of the sea.
 All three models reproduce the standard deviation.
 For $M_0$ this means little, because 95% of its simulated values lie between `r round(check_row("M0", spread)$lower, 1)` and `r round(check_row("M0", spread)$upper, 1)` percentage points.
-Passing these two checks tells us that $M_1$ and $M_2$ include the relationship with elevation and make the villages about as different as they are, but not that they describe the villages well in other respects.
+Passing these two checks tells us that $M_1$ and $M_2$ include the relationship with the distance to the coast and make the villages about as different as they are, but not that they describe the villages well in other respects.
 
 @fig-liberia-predictive-distribution compares the distribution of prevalence across the villages through its distribution function, the proportion of villages with prevalence at or below each value.
 The band is a 95% joint envelope, which contains the whole curve of a dataset simulated from the model with a probability of 95%.
@@ -1342,22 +1373,25 @@ plot_predictive_check(liberia_check, type = "distribution")
 ```{r}
 #| label: liberia-distribution-summary
 #| include: false
-# Prevalences (%) at which the observed curve of M1 is outside its
-# envelope, below and above 10%
+# Prevalences (%) at which the observed curve is outside the
+# envelope of a model
 distribution_check <- liberia_check$distribution
-outside_m1 <- 100 * distribution_check$value[
-  distribution_check$model == "M1" & distribution_check$outside
-]
-outside_low <- range(outside_m1[outside_m1 < 10])
-outside_mid <- range(outside_m1[outside_m1 >= 10])
+outside_values <- function(model_name) {
+  100 * distribution_check$value[
+    distribution_check$model == model_name & distribution_check$outside
+  ]
+}
+outside_m1 <- range(outside_values("M1"))
+outside_m2 <- outside_values("M2")
+outside_m2_low <- range(outside_m2[outside_m2 < 10])
 village_prevalence <- liberia$npos / liberia$ntest
 n_low <- sum(village_prevalence < 0.05)
 ```
 
-For $M_0$, whose surface must also describe the trend with elevation, the band is so wide that almost any distribution would lie inside it, and the check has nothing to say.
-For $M_1$ and $M_2$ the band is narrower, and the observed curve leaves it twice.
-It rises too steeply between `r round(outside_low[1])`% and `r round(outside_low[2])`%, because `r n_low` of the 90 villages have prevalence below 5%, more than the models produce.
-It then stays too flat between `r round(outside_mid[1])`% and `r round(outside_mid[2])`%, where the models expect more villages, because the other villages gather more closely around 20%.
+For $M_0$, whose surface must also describe the trend with the distance to the coast, the band is so wide that almost any distribution would lie inside it, and the check has nothing to say.
+For $M_1$ and $M_2$ the band is narrower.
+For $M_1$ the observed curve stays too flat between `r round(outside_m1[1])`% and `r round(outside_m1[2])`%, where the model expects more villages, because the villages gather more closely around 20% than the model produces.
+$M_2$ misses in the same place, more briefly, and its band is also left at about `r round(mean(outside_m2_low))`%, where the observed curve rises too steeply because `r n_low` of the 90 villages have prevalence below 5%.
 @fig-liberia-low-villages shows where the villages with prevalence below 5% are.
 
 ```{r}
@@ -1380,26 +1414,26 @@ ggplot() +
 #| label: liberia-low-villages-summary
 #| include: false
 low <- village_prevalence < 0.05
-elevation_low <- round(median(liberia$elevation[low]))
-elevation_other <- round(median(liberia$elevation[!low]))
+coast_low <- round(median(liberia$coast_km[low]))
+coast_other <- round(median(liberia$coast_km[!low]))
 max_positive <- max(liberia$npos[low])
 tested_low <- range(liberia$ntest[low])
 
-# Share (%) of the squared residuals of the empirical logit on log
-# elevation that comes from these villages
-logit_residuals <- residuals(lm(elogit(npos, ntest) ~ log(elevation),
+# Share (%) of the squared residuals of the empirical logit on the log
+# distance to the coast that comes from these villages
+logit_residuals <- residuals(lm(elogit(npos, ntest) ~ log(coast_km),
                                 data = liberia))
 residual_share <- round(100 * sum(logit_residuals[low]^2) /
                           sum(logit_residuals^2))
 ```
 
-All of them lie on the coastal plain, at a median elevation of `r elevation_low` m against `r elevation_other` m for the other villages, and in each of them at most `r max_positive` of the `r tested_low[1]` to `r tested_low[2]` people tested had nodules.
-On the logit scale of the models they stand apart from the other villages, and they account for `r residual_share`% of the squared residuals of a regression of the empirical logit on log elevation, although they are a tenth of the villages.
-$M_1$ and $M_2$ lower prevalence smoothly with elevation and add a Gaussian $S(x)$ with the same variance everywhere.
-They can produce a few villages with low prevalence, but not a separate group with prevalence close to zero.
-The variance of $S(x)$ is estimated to accommodate these villages as far as possible, so the models also make the other villages somewhat more variable than they are.
+All of them lie within `r ceiling(max(liberia$coast_km[low]))` km of the sea, at a median distance of `r coast_low` km against `r coast_other` km for the other villages, and in each of them at most `r max_positive` of the `r tested_low[1]` to `r tested_low[2]` people tested had nodules.
+The distance to the coast explains part of their low prevalence, but on the logit scale of the models they still stand apart from the other villages.
+They account for `r residual_share`% of the squared residuals of a regression of the empirical logit on the log distance, although they are a tenth of the villages.
+$M_1$ and $M_2$ lower prevalence smoothly towards the coast and add a Gaussian $S(x)$ with the same variance everywhere.
+To reach prevalence close to zero at these villages, the variance of $S(x)$ must be large, so the models also make the other villages more variable than they are, which is the miss that the distribution shows.
 A likely reason for the group is the biology of transmission.
-The blackflies that transmit river blindness breed in fast-flowing rivers, which are rare on the coastal plain, and elevation describes this only roughly.
+The blackflies that transmit river blindness breed in fast-flowing rivers, which are rare on the coastal plain, and the distance to the coast describes this only roughly.
 
 A feature can also be a curve, as the distribution function is.
 As in @sec-empirical-variog-bin, the empirical variogram of the residuals from the covariates shows the spatial correlation that the covariates leave.
@@ -1425,11 +1459,11 @@ variance_ratio <- round(coef(fit_m0)$sigma2 /
                           coef(fit_liberia)$sigma2)
 ```
 
-As with the distribution, $M_0$ seems to pass and $M_1$ and $M_2$ seem to fail.
-The residuals of $M_0$ still contain the trend with elevation, and its $S(x)$, which must reproduce that trend, has a variance `r variance_ratio` times as large as that of $M_1$, so its envelope is very wide.
-For $M_1$ and $M_2$ the observed variogram lies above the median of the simulated variograms at most distances, and outside the envelope in `r classes_outside[["M1"]]` and `r classes_outside[["M2"]]` of the `r sum(variogram_check$model == "M1")` distance classes.
+As with the distribution, $M_0$ passes because its envelope is very wide.
+The residuals of $M_0$ still contain the trend with the distance to the coast, and its $S(x)$, which must reproduce that trend, has a variance `r variance_ratio` times as large as that of $M_1$.
+For $M_1$ and $M_2$ the observed variogram lies above the median of the simulated variograms at most distances, although outside the envelope in only `r classes_outside[["M1"]]` and `r classes_outside[["M2"]]` of the `r sum(variogram_check$model == "M1")` distance classes.
 Each pair of villages contributes half the squared difference of their residuals to the variogram at their distance, so the large residuals of the coastal villages raise it at every distance.
-The two checks point to the same villages.
+The variogram therefore points to the same villages as the distribution, although less clearly.
 
 How should we use a check like this?
 When an observed feature is unusual for the model, we look for the observations that make it so and ask what they have in common, as we did with the coastal villages.
@@ -1441,7 +1475,7 @@ One way to find out is to refit the model without those observations and compare
 #| eval: false
 # Refit M1 without the villages with prevalence below 5%
 other_villages <- liberia[liberia$npos / liberia$ntest >= 0.05, ]
-fit_without_low <- glgpm(npos ~ log(elevation) + gp(),
+fit_without_low <- glgpm(npos ~ log(coast_km) + gp(),
                          denominator = ntest, data = other_villages,
                          distance_crs = 32629, seed = 2026,
                          family = "binomial", messages = FALSE)
@@ -1485,7 +1519,7 @@ uncertain_share <- function(p) {
 }
 ```
 
-Without the coastal villages, the variance of $S(x)$ falls from `r round(coef(fit_liberia)$sigma2, 3)` to `r round(coef(fit_without_low)$sigma2, 3)`, and the coefficient of log elevation from `r round(coef(fit_liberia)$beta[2], 2)` to `r round(coef(fit_without_low)$beta[2], 2)`.
+Without the coastal villages, the variance of $S(x)$ falls from `r round(coef(fit_liberia)$sigma2, 3)` to `r round(coef(fit_without_low)$sigma2, 3)`, and the coefficient of the log distance from `r round(coef(fit_liberia)$beta[2], 2)` to `r round(coef(fit_without_low)$beta[2], 2)`.
 More than 50 km from these villages, the predicted prevalence changes by a median of `r mean_change` percentage points, but its uncertainty changes much more.
 The median width of the 95% prediction intervals falls from `r median_width(with_low)` to `r median_width(without_low)` percentage points.
 The share of these locations where we are uncertain whether prevalence exceeds 20%, with a probability between 0.2 and 0.8, falls from `r uncertain_share(with_low)`% to `r uncertain_share(without_low)`%.
@@ -1759,6 +1793,7 @@ loo_calibration / cluster_calibration +
 area_range <- function(result, column) {
   format(range(summary(result)[[column]]), digits = 2)
 }
+cluster_areas <- summary(liberia_clusters)
 ```
 
 The curves in @fig-liberia-anpit stay close to the identity line, and inside their bands, for the three models and both splits.
@@ -1768,7 +1803,9 @@ To find the areas that a correct model gives, RiskMap simulates 999 datasets fro
 It reports `PIT_area_limit`, the area that 95% of these datasets stay below, and the band contains the whole curves of 95% of them.
 In leave-one-out cross-validation the areas are between `r area_range(liberia_loo, "PIT_area")[1]` and `r area_range(liberia_loo, "PIT_area")[2]`, and their limits between `r area_range(liberia_loo, "PIT_area_limit")[1]` and `r area_range(liberia_loo, "PIT_area_limit")[2]`.
 In cluster cross-validation the areas are between `r area_range(liberia_clusters, "PIT_area")[1]` and `r area_range(liberia_clusters, "PIT_area")[2]`, and their limits between `r area_range(liberia_clusters, "PIT_area_limit")[1]` and `r area_range(liberia_clusters, "PIT_area_limit")[2]`.
-Every area is below its limit, so we find no sign that any of the models is badly calibrated, and calibration does not choose between them.
+Every area is below its limit, except that of $M_1$ in cluster cross-validation, `r format(cluster_areas["M1", "PIT_area"], digits = 3)` against a limit of `r format(cluster_areas["M1", "PIT_area_limit"], digits = 3)`, while the area of $M_2$ is just below its limit.
+Far from the data, then, $M_1$ and $M_2$ are at the edge of what a correct model gives.
+Between the villages we find no sign that any of the models is badly calibrated, and calibration does not choose between them.
 Below the limit, a smaller area does not mean a better model, because it mostly reflects chance, so areas should not be used to rank models.
 
 ```{r}
@@ -1838,7 +1875,7 @@ format_scores <- function(x, score) {
              difference = ifelse(rownames(x) == "M1", "", difference))
 }
 score_table <- cbind(
-  c("$M_0$, no covariate", "$M_1$, log elevation", "$M_2$, spline"),
+  c("$M_0$, no covariate", "$M_1$, log distance", "$M_2$, spline"),
   format_scores(loo_summary, "CRPS"),
   format_scores(loo_summary, "SCRPS"),
   format_scores(cluster_summary, "CRPS"),
@@ -1853,18 +1890,19 @@ knitr::kable(score_table,
 ```
 
 The results are in @tbl-liberia-cv-scores.
-In leave-one-out cross-validation, $M_2$ has a higher CRPS than $M_1$ by about two standard errors, which favours the logarithm over the spline, the question that Chapter 3 left open.
-$M_0$, without elevation, has a slightly lower CRPS than $M_1$, but the difference is close to its standard error, and the SCRPS gives the same picture.
-Between the villages, then, we cannot show that elevation helps.
+In leave-one-out cross-validation, $M_1$ and $M_2$ have about the same CRPS, and their difference is well within its standard error, so between the villages the data do not settle whether the logarithm or the spline is better, the question that Chapter 3 left open.
+$M_0$, without the distance to the coast, has a higher CRPS than $M_1$, by about one and a half standard errors, and the SCRPS gives the same picture.
+Between the villages, then, the distance to the coast helps, but only a little.
 One reason is that binomial sampling noise is larger than the spatial effect.
 With about `r round(mean(liberia$ntest))` people tested in a village, the standard deviation of the observed prevalence near 20% is about `r round(100 * sqrt(0.2 * 0.8 / mean(liberia$ntest)), 1)` percentage points, and the spatial effect has a standard deviation of about `r round(100 * 0.2 * 0.8 * sqrt(coef(fit_liberia)$sigma2), 1)` points on the same scale.
-Another is that $M_0$ replaces the gradient of elevation by a surface with a very long scale of spatial correlation, $\hat\phi =$ `r round(coef(fit_m0)$phi)` km, which can serve almost as well between the villages.
-Cluster cross-validation, which predicts further from the data, separates them.
-There $M_0$ has a higher CRPS than $M_1$, by about two standard errors, whereas $M_1$ and $M_2$ score about the same.
-Most of the difference comes from one cluster, the low-lying villages of the north-western coast, whose low prevalence $M_1$ predicts from their elevation and $M_0$ cannot.
+Another is that $M_0$ replaces the gradient of the distance to the coast by a surface with a very long scale of spatial correlation, $\hat\phi =$ `r round(coef(fit_m0)$phi)` km, which can serve almost as well between the villages.
+Cluster cross-validation, which predicts further from the data, separates the models more clearly.
+There $M_0$ has a higher CRPS than $M_1$, by about three standard errors, and $M_2$ a lower one, by about two.
+Most of the difference between $M_0$ and $M_1$ comes from one cluster, the villages of the north-western coast, whose low prevalence $M_1$ predicts from their distance to the coast and $M_0$ cannot.
 The difference therefore rests on few villages, and its standard error, which treats them as independent, makes it look more precise than it is.
-In the SCRPS, which weighs the villages more equally, the gains of $M_0$ in the cluster to the north-east of Monrovia offset these losses, and the two models do not differ.
-The predictive check of @sec-predictive-check separated $M_0$ from $M_1$ more clearly, because it compared them on a feature, the link with elevation, that a score averaged over villages hides.
+In the SCRPS, which weighs the villages more equally, the gains of $M_0$ in the cluster to the north-east of Monrovia offset part of these losses, and the difference is less than two standard errors.
+Far from the data, the spline of $M_2$, which is almost flat beyond 40 km, predicts better than the logarithm of $M_1$, which keeps rising inland.
+The predictive check of @sec-predictive-check separated $M_0$ from $M_1$ more clearly, because it compared them on a feature, the link with the distance to the coast, that a score averaged over villages hides.
 
 ```{r}
 #| label: fig-liberia-crps-difference
@@ -1879,8 +1917,8 @@ plot_cross_validation(liberia_loo, type = "score", score = "CRPS",
 ```
 
 @fig-liberia-crps-difference shows where the two models differ.
-The three largest differences are in favour of $M_0$, at villages inland to the east of Monrovia.
-Two of them lie at 17 m and 18 m and have a prevalence of 26% and 28%, much higher than elevation suggests, and the third lies at 127 m and has a prevalence of 2%, much lower.
+The three largest differences are in favour of $M_0$, at two villages to the east of Monrovia and one on the north-western coast.
+All three lie within 12 km of the sea and have a prevalence of 28%, 26% and 12%, much higher than the distance to the coast suggests.
 $M_1$ predicts better at several villages along the coast, where the prevalence is low.
 At most villages the difference is small.
 
@@ -1903,8 +1941,8 @@ add_noise <- function(data, seed) {
   cbind(data, noise)
 }
 
-# Fit the model with log elevation and the noise
-fit_noise <- glgpm(npos ~ log(elevation) + noise1 + noise2 +
+# Fit the model with the log distance to the coast and the noise
+fit_noise <- glgpm(npos ~ log(coast_km) + noise1 + noise2 +
                      noise3 + noise4 + gp(),
                    denominator = ntest,
                    data = add_noise(liberia, seed = 2026),
@@ -1933,8 +1971,8 @@ liberia_loo_refit <- assess_prediction(all_models, loo_sets,
 fixed_summary <- summary(liberia_loo_fixed, reference = "M1")
 refit_summary <- summary(liberia_loo_refit, reference = "M1")
 refit_table <- cbind(
-  c("$M_0$, no covariate", "$M_1$, log elevation", "$M_2$, spline",
-    "$M_3$, log elevation and noise"),
+  c("$M_0$, no covariate", "$M_1$, log distance", "$M_2$, spline",
+    "$M_3$, log distance and noise"),
   c(3, 4, 5, 8),
   format_scores(fixed_summary, "CRPS"),
   format_scores(refit_summary, "CRPS")
@@ -1957,8 +1995,8 @@ noise_difference <- function(seed) {
           messages = FALSE)
   }
   models <- list(
-    M1 = fit_model(npos ~ log(elevation) + gp()),
-    M3 = fit_model(npos ~ log(elevation) + noise1 + noise2 +
+    M1 = fit_model(npos ~ log(coast_km) + gp()),
+    M3 = fit_model(npos ~ log(coast_km) + noise1 + noise2 +
                      noise3 + noise4 + gp())
   )
   sapply(c(fixed = FALSE, refitted = TRUE), function(refit) {
@@ -1995,7 +2033,7 @@ Fixed parameters serve to check the calibration of a single model, because the l
 In our simulation studies, fixed parameters rejected correct models as rarely as refitted ones and detected miscalibrated models at least as often.
 
 There are two other sources of optimism.
-Choices made by looking at all the data, such as the 150 metre change of slope of $M_2$, favour the models they were made for, and no split of the data removes that advantage.
+Choices made by looking at all the data, such as the 40 km change of slope of $M_2$, favour the models they were made for, and no split of the data removes that advantage.
 Test locations that are much closer to the training data than the prediction locations are make the model look better than it is, as we saw in @sec-split-data.
 Cross-validation compares models on observations, and these contain sampling noise.
 To assess the predictions of the prevalence surface itself we need to know it, which is why we turn to simulation studies in the next section.
@@ -2176,6 +2214,9 @@ shp <- st_transform(shp, crs= 32629)
 
 pred_grid <- create_grid(shp, spacing = 5)
 
+# SRTM elevation prepared in Chapter 2, with non-positive values masked
+liberia_elev <- rast("data/lbr_elevation_srtm.tif")
+liberia_elev[liberia_elev <= 0] <- NA
 pred_grid$elevation <- terra::extract(liberia_elev, st_coordinates(pred_grid))
 ```
 
@@ -2874,7 +2915,7 @@ The answer to this question is given in @sec-non-spar-covariates.
 
 2.  Consider the example in @sec-liberia-anpit. Fit a further model, which
     extends $M_1$ by adding a nugget effect, hence
-    $$\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_{1}\log\{e(x_i)\} + S(x_i) + Z_i.$$
+    $$\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_{1}\log\{d(x_i)\} + S(x_i) + Z_i.$$
     Check it with `assess_fit()` as in @sec-predictive-check. Do the
     distribution of prevalence and the variogram of its residuals lie
     inside their envelopes, and can the nugget account for the coastal

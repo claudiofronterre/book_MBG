@@ -98,35 +98,65 @@ Chapter 1 of @weisberg2014).
 #### When the outcome is an aggregated count {#sec-agg-count-exp}
 
 Let us first consider the example of the river blindness data in Liberia
-(@sec-rb-ch1), and examine the association between prevalence and
-elevation. We first generate a plot of the prevalence against the
-measured elevation at each of the sample locations.
+(@sec-rb-ch1), and examine the association between prevalence and the
+distance from each village to the coast. We compute this distance as in
+@sec-coast-distance, from the coastline of the world provided by Natural
+Earth.
 
 ```{r}
-#| label: fig-prev-elev-liberia
-#| fig-cap: "Scatter plot of the empirical prevalence of river blindness against elevation, measured in metres."
+#| label: download-coastline-ch3
+#| eval: false
+library(rnaturalearth)
+
+# Download the coastline of the world at the 1:10 million scale
+coastline <- ne_download(scale = 10, type = "coastline",
+                         category = "physical",
+                         returnclass = "sf")
+```
+
+```{r}
+#| label: load-coastline-ch3
+#| include: false
+coastline <- readRDS("data/ne_10m_coastline.rds")
+```
+
+```{r}
+#| label: liberia-coast-distance
+# Distance in km from each village to the nearest line of the coastline
+liberia_sf <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
+nearest <- st_nearest_feature(liberia_sf, coastline)
+coast_distance <- st_distance(liberia_sf, coastline[nearest, ],
+                              by_element = TRUE)
+liberia$coast_km <- as.numeric(coast_distance) / 1000
+```
+
+We first generate a plot of the prevalence against the distance to the
+coast at each of the sample locations.
+
+```{r}
+#| label: fig-prev-coast-liberia
+#| fig-cap: "Scatter plot of the empirical prevalence of river blindness against the distance to the coast, measured in kilometres."
 
 # Compute prevalence
 liberia$prev <- liberia$npos / liberia$ntest
 
-# Scatterplot of prevalence vs. elevation
-ggplot(liberia, aes(x = elevation, y = prev)) +
+# Scatterplot of prevalence vs. distance to the coast
+ggplot(liberia, aes(x = coast_km, y = prev)) +
   geom_point() +
-  labs(x = "Elevation (metres)", y = "Prevalence")
+  labs(x = "Distance to the coast (km)", y = "Prevalence")
 ```
 
-The plot shown in @fig-prev-elev-liberia shows that, as elevation
-increases from 0 to around 150 metres, prevalence rapidly increases to
-around 0.25 and, for elevation values above 150 metres, the
-relationship levels off. How can we account for this in a regression
-model? To answer this question rigorously, the plot in
-@fig-prev-elev-liberia cannot be used. This is because, when the
-modelled outcome is a bounded Binomial count, regression relationships
-are usually specified on the logit-transformed prevalence (log-odds)
-scale, as shown in @tbl-glm in @sec-geostat-models. To explore
-regression relationships in the case of prevalence data, it is
-convenient to use the so-called empirical logit in place of the
-empirical prevalence. The empirical logit is defined as
+The plot shown in @fig-prev-coast-liberia shows that, as the distance to
+the coast increases from 0 to around 40 km, prevalence rapidly increases
+to around 0.2 and, for larger distances, the relationship levels off.
+How can we account for this in a regression model? To answer this
+question rigorously, the plot in @fig-prev-coast-liberia cannot be used.
+This is because, when the modelled outcome is a bounded Binomial count,
+regression relationships are usually specified on the logit-transformed
+prevalence (log-odds) scale, as shown in @tbl-glm in
+@sec-geostat-models. To explore regression relationships in the case of
+prevalence data, it is convenient to use the so-called empirical logit
+in place of the empirical prevalence. The empirical logit is defined as
 $$
 l_{i} = \log\left\{\frac{y_i + 1/2}{n_i - y_i + 1/2}\right\}
 $$ {#eq-empirical-logit}
@@ -141,101 +171,101 @@ when the observed prevalence is exactly 0 or 1, for which the standard
 logit is undefined.
 
 ```{r}
-#| label: fig-elogit-elev-liberia
-#| fig-cap: "Scatter plot of the empirical logit of river-blindness prevalence against elevation, measured in metres."
+#| label: fig-elogit-coast-liberia
+#| fig-cap: "Scatter plot of the empirical logit of river-blindness prevalence against the distance to the coast, measured in kilometres."
 
 # Empirical logit transformation
 liberia$elogit <- elogit(y = liberia$npos, m = liberia$ntest)
 
-# Scatterplot of elogit vs. elevation with different potential models
-ggplot(liberia, aes(x = elevation, y = elogit)) +
+# Scatterplot of elogit vs. distance with different potential models
+ggplot(liberia, aes(x = coast_km, y = elogit)) +
   geom_point() +
 
   # Adding a smoothing spline
   geom_smooth(method = "gam", formula = y ~ s(x), se = FALSE) +
 
-  # Adding linear regression fit with log-transformed elevation
+  # Adding linear regression fit with log-transformed distance
   geom_smooth(method = "lm", formula = y ~ log(x),
               col = "darkgreen", lty = "dashed", se = FALSE) +
 
-  # Adding linear regression fit with change point at 150 metres
-  geom_smooth(method = "lm", formula = y ~ x + pmax(x - 150, 0),
+  # Adding linear regression fit with change point at 40 km
+  geom_smooth(method = "lm", formula = y ~ x + pmax(x - 40, 0),
               col = "orange", lty = "dashed", se = FALSE) +
-  labs(x = "Elevation (metres)", y = "Empirical logit")
+  labs(x = "Distance to the coast (km)", y = "Empirical logit")
 ```
 
-@fig-elogit-elev-liberia shows the scatter plot of the empirical logit
-against elevation. In this plot, we have also added three curves through
-the `geom_smooth()` function from the ggplot2 package. Using this
-function, we first specify `method = "gam"` to add a penalised smoothing
-spline [@Wood2017-ad], represented by the blue solid line. The smoothing
-spline allows us to better discern the type of relationship and how to
-best capture it using a standard regression approach. As we can see from
-@fig-elogit-elev-liberia, the smoothing spline corroborates our initial
-observation of a positive relationship up to about 150 metres, followed
-by a plateau.
+@fig-elogit-coast-liberia shows the scatter plot of the empirical logit
+against the distance to the coast. In this plot, we have also added
+three curves through the `geom_smooth()` function from the ggplot2
+package. Using this function, we first specify `method = "gam"` to add a
+penalised smoothing spline [@Wood2017-ad], represented by the blue solid
+line. The smoothing spline allows us to better discern the type of
+relationship and how to best capture it using a standard regression
+approach. As we can see from @fig-elogit-coast-liberia, the smoothing
+spline corroborates our initial observation of a positive relationship
+over the first few tens of kilometres from the sea, followed by a
+plateau.
 
 To capture this non-linear relationship, we can use the two following
-approaches. The first is based on a simple log-transformation of
-elevation and is represented in @fig-elogit-elev-liberia by the green
-line. If we express this relationship using a standard Binomial
-regression model, this would take the form
+approaches. The first is based on a simple log-transformation of the
+distance to the coast and is represented in @fig-elogit-coast-liberia by
+the green line. If we express this relationship using a standard
+Binomial regression model, this would take the form
 $$
 \log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_1 \log\{d(x_i)\}
-$$ {#eq-log-elev-glm}
-where $p(x_i)$ denotes the probability of
-river blindness infection at sampled location $x_i$, and $d(x_i)$ is the
-elevation at that location.
-
-Alternatively, the non-linear effect of elevation on prevalence could be
-captured using a linear spline. Put in simple terms, we want to fit a
-linear regression model that allows for a change in slope above 150
-metres. Formally, this is expressed in a Binomial regression model as
+$$ {#eq-log-coast-glm}
+where $p(x_i)$ denotes the probability of river blindness infection at
+sampled location $x_i$, and $d(x_i)$ is the distance in kilometres from
+that location to the coast. Alternatively, the non-linear effect of the
+distance to the coast on prevalence could be captured using a linear
+spline. Put in simple terms, we want to fit a linear regression model
+that allows for a change in slope at 40 km from the coast. Formally,
+this is expressed in a Binomial regression model as
 $$
-\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_1 d(x_i) + \beta_{2} \max\{d(x_i)-150, 0\}.
-$$ {#eq-lspline-elev-glm}
-Based on the equation above, the effect of
-elevation below 150 metres is quantified by the parameter $\beta_1$.
-Above 150 metres, instead, the effect of elevation becomes
-$\beta_1 + \beta_2$. Note that the function `pmax()` (and not the
-standard base function `max()`) should be used in R when the computation
-of the maximum between a scalar value and each of the components of a
-numeric vector is required.
+\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_1 d(x_i) + \beta_{2} \max\{d(x_i)-40, 0\}.
+$$ {#eq-lspline-coast-glm}
+Based on the equation above, the effect of the distance to the coast
+within 40 km of the sea is quantified by the parameter $\beta_1$. Beyond
+40 km, instead, the effect becomes $\beta_1 + \beta_2$. Note that the
+function `pmax()` (and not the standard base function `max()`) should be
+used in R when the computation of the maximum between a scalar value and
+each of the components of a numeric vector is required.
 
 Before proceeding further, it is important to explain the differences
-between the use of the logarithmic transformation (@eq-log-elev-glm) and
-the linear spline (@eq-lspline-elev-glm). We observe that both curves
-provide a similar fit to the data, with larger differences observed for
-larger values in elevation, where the log-transformed elevation models
-yield larger values for the predicted prevalence. This also suggests
-that if we were to extrapolate the predictions beyond 600 metres in
-elevation the implied pattern by the model with the log-transformed
-elevation would predict an increasingly larger elevation, which is
-unrealistic, since the fly that transmits the disease cannot breed at
-those altitudes. The linear spline model instead would generate
-predictions that would be very similar to those observed between 150 and
-600 metres. From this point of view, the linear spline model would thus
-have more scientific validity than the other model. However, which of
-the two approaches should be chosen to model the effect of elevation is
-a question that closely depends on the research question to be
-addressed.
+between the use of the logarithmic transformation (@eq-log-coast-glm)
+and the linear spline (@eq-lspline-coast-glm). Both curves provide a
+similar fit to the data. They differ most close to the sea and far from
+it. As the distance approaches zero, its logarithm tends to minus
+infinity, so the model with the log-transformed distance implies a
+prevalence that falls ever more steeply over the last few hundred metres
+before the shore, closer to the sea than any of the villages, the
+nearest of which is `r round(1000 * min(liberia$coast_km))` metres from
+it. Far from the coast, the same model implies a prevalence that keeps
+increasing with distance, whereas the data show a plateau. The linear
+spline model instead keeps the same slope down to the shore and is
+almost flat beyond 40 km. From this point of view, the linear spline
+model would thus have more scientific validity than the other model.
+However, which of the two approaches should be chosen to model the
+effect of the distance to the coast is a question that closely depends
+on the research question to be addressed.
 
 If the interest of the study was in better understanding the association
-between elevation and prevalence, the linear spline model does not only
-provide a more credible explanation but also its regression parameters
-can be more easily interpreted. In fact, for a unit increase in
-elevation, the multiplicative change in the odds for river blindness is
-$\exp\{\beta_1\}$, if elevation is below 150 metres, and
-$\exp\{\beta_1+\beta_2\}$, if elevation is above 150 metres. When
-instead we use the log-transformed elevation, the interpretation of
-$\beta_1$ in @eq-log-elev-glm is more complicated, as it is based on the
-multiplicative increase in elevation by the same amount given by the
-base of the algorithm, which is about $e \approx 2.718$. To avoid this,
-one could rescale the regression coefficient as, for example,
+between the distance to the coast and prevalence, the linear spline
+model does not only provide a more credible explanation but also its
+regression parameters can be more easily interpreted. In fact, for an
+increase of 1 km in the distance to the coast, the multiplicative change
+in the odds for river blindness is $\exp\{\beta_1\}$ within 40 km of the
+sea, and $\exp\{\beta_1+\beta_2\}$ beyond 40 km. When instead we use the
+log-transformed distance, the interpretation of $\beta_1$ in
+@eq-log-coast-glm is more complicated, as it is based on the
+multiplicative increase in distance by the same amount given by the base
+of the logarithm, which is about $e \approx 2.718$. To avoid this, one
+could rescale the regression coefficient as, for example,
 $\beta_1/\log_{2}(e)$ which would be interpreted as the multiplicative
-change in the odds for river blindness for a doubling in elevation.
-However, a doubling in elevation is less meaningful when considering
-larger values of elevation.
+change in the odds for river blindness for a doubling in the distance to
+the coast. However, a doubling in distance means something different
+close to the sea, for example from 1 to 2 km, than far from it, for
+example from 100 to 200 km.
 
 ::: callout-note
 The letter $e$ stands for the so-called Euler's number and represents
@@ -246,7 +276,7 @@ to mean the "natural logarithm of $\cdot$".
 When the goal of statistical analysis is instead in developing a
 predictive model for the outcome of interest, the explanatory power and
 interpretability of the model may be of less concern. For this reason,
-the model with the log-transformed elevation could be preferred over the
+the model with the log-transformed distance could be preferred over the
 model with the linear spline, if it is shown to yield more predictive
 power. We will come back to this point again in @sec-geo-prediction,
 where we will show how to assess and compare the predictive performance
@@ -408,8 +438,8 @@ To account for age in a model for malaria prevalence, several approaches
 are possible, some of which have been developed using biological models
 [@smith2007]. To model the patterns observed in
 @fig-elogit-age-malkenya, we can follow the same approach used in the
-previous section to model the relationship between elevation and river
-blindness prevalence. First, let us consider age without the effect of
+previous section to model the relationship between the distance to the
+coast and river blindness prevalence. First, let us consider age without the effect of
 gender. Let $p_{j}(x_i)$ denote the probability of a positive RDT for
 the $j$-th individual living in a household at location $x_i$. Assuming
 that malaria risk increases during childhood, reaches a peak around 15
@@ -1148,12 +1178,13 @@ this section to the Liberia data on river blindness.
 #### Example: assessing spatial correlation for the Liberia data {#sec-empirical-variog-bin}
 
 We consider the Binomial mixed model that uses the log-transformed
-elevation as a covariate to model river blindness prevalence, hence
+distance to the coast as a covariate to model river blindness
+prevalence, hence
 $$
 \log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_{0} + \beta_{1}\log\{d(x_i)\} + Z_i
-$$ {#eq-liberia-bin-mixed-elev}
-where $d(x_i)$ is the elevation in
-metres at location $x_i$ and the $Z_i$ are i.i.d. Gaussian variables
+$$ {#eq-liberia-bin-mixed-coast}
+where $d(x_i)$ is the distance in kilometres from location $x_i$ to the
+coast and the $Z_i$ are i.i.d. Gaussian variables
 with mean 0 and variance $\tau^2$. We first fit the model above using
 the `glmer()` function.
 
@@ -1166,8 +1197,8 @@ liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
 # Create the ID of the location
 liberia$ID_loc <- seq_len(nrow(liberia))
 
-# Binomial mixed model with log-elevation
-fit_glmer_lib <- glmer(cbind(npos, ntest - npos) ~ log(elevation) +
+# Binomial mixed model with the log-distance to the coast
+fit_glmer_lib <- glmer(cbind(npos, ntest - npos) ~ log(coast_km) +
                          (1 | ID_loc),
                        family = binomial, data = liberia, nAGQ = 25)
 ```
@@ -1187,7 +1218,7 @@ liberia_model_tab <- data.frame(
   ),
   Term = c(
     "Intercept",
-    "Log elevation",
+    "Log distance to the coast",
     "Location-level random-effect variance"
   ),
   Estimate = c(
@@ -1224,7 +1255,8 @@ options(knitr.kable.NA = old_kable_na)
 
 The parameter estimates are reported in @tbl-glmer-liberia. The estimate
 of $\tau^2$ quantifies the residual variation between locations after
-accounting for elevation and represents a moderate level of overdispersion.
+accounting for the distance to the coast and represents a moderate level
+of overdispersion.
 
 ```{r}
 #| label: extract-ranef-liberia
@@ -1320,7 +1352,7 @@ in @fig-liberia-variog and to label them.
 #| fig-width: 6.5
 #| fig-asp: 0.5
 #| out-width: "100%"
-#| fig-cap: "Empirical variograms computed using the estimated random effects from the model in @eq-liberia-bin-mixed-elev, (a) with the default distance classes of `variogram()` and (b) with the distance classes set through `breaks`. The numbers are the pairs of locations in each distance class. The blue shaded areas are the 95% global envelopes for spatial independence described in @sec-expl-spatial. The two panels have different vertical scales."
+#| fig-cap: "Empirical variograms computed using the estimated random effects from the model in @eq-liberia-bin-mixed-coast, (a) with the default distance classes of `variogram()` and (b) with the distance classes set through `breaks`. The numbers are the pairs of locations in each distance class. The blue shaded areas are the 95% global envelopes for spatial independence described in @sec-expl-spatial. The two panels have different vertical scales."
 default_plot <- plot_variogram(liberia_variog_default,
                                show_pairs = TRUE)
 breaks_plot <- plot_variogram(liberia_variog, show_pairs = TRUE)
@@ -2075,22 +2107,23 @@ in the following examples.
 
 ### Example: river blindness in Liberia {#sec-liberia-estim1}
 
-In @sec-agg-count-exp, we explored how elevation could be introduced
-into a model for the river blindness data. In
+In @sec-agg-count-exp, we explored how the distance to the coast could
+be introduced into a model for the river blindness data. In
 @sec-empirical-variog-bin, the empirical variograms did not reveal a
-clear departure from spatial independence after accounting for
-log-transformed elevation, but this does not establish that residual
-spatial correlation is absent. To investigate it with a model, we now
-replace the independent random effects $Z_i$ of the model in
-@eq-liberia-bin-mixed-elev with a spatial Gaussian process $S(x)$. Let
+clear departure from spatial independence after accounting for the
+log-transformed distance to the coast, but this does not establish that
+residual spatial correlation is absent. To investigate it with a model,
+we now replace the independent random effects $Z_i$ of the model in
+@eq-liberia-bin-mixed-coast with a spatial Gaussian process $S(x)$. Let
 $Y_i$ be the number of people who test positive out of the $n_i$
 tested at location $x_i$. Conditionally on $S(x)$, the $Y_i$ are
 independent Binomial variables with $n_i$ trials and probabilities
 $p(x_i)$, where
 $$
 \log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_{0} + \beta_{1}\log\{d(x_i)\} + S(x_i),
-$$ {#eq-liberia-geostat-bin-elev}
-and $d(x_i)$ is the elevation in metres at $x_i$. We assume that $S(x)$
+$$ {#eq-liberia-geostat-bin-coast}
+and $d(x_i)$ is the distance in kilometres from $x_i$ to the coast. We
+assume that $S(x)$
 is a stationary and isotropic Gaussian process with variance $\sigma^2$
 and exponential correlation function $\rho(u) = \exp\{-u/\phi\}$.
 
@@ -2102,7 +2135,7 @@ we focus on how to use `glgpm()` and interpret its results.
 ```{r}
 #| label: fit-liberia-geostatistical-model
 #| eval: false
-fit_liberia <- glgpm(npos ~ log(elevation) + gp(),
+fit_liberia <- glgpm(npos ~ log(coast_km) + gp(),
                      denominator = ntest, data = liberia,
                      distance_crs = 32629,
                      seed = 2026,
@@ -2135,25 +2168,26 @@ to_table(fit_liberia, digits = 3)
 ```
 
 ```{r}
-#| label: summarise-liberia-elevation-effect
+#| label: summarise-liberia-coast-effect
 #| echo: false
-elevation_ci <- summary(fit_liberia)$reg_coef["log(elevation)",
-                                              c("Lower limit",
-                                                "Upper limit")]
+coast_ci <- summary(fit_liberia)$reg_coef["log(coast_km)",
+                                          c("Lower limit",
+                                            "Upper limit")]
 ```
 
 @tbl-liberia-geostatistical-model gives the estimates with their 95%
 confidence intervals. The regression coefficients are interpreted as in
-a standard logistic regression model. Because elevation enters the model
-on the log scale, doubling the elevation multiplies the odds of testing
-positive by $2^{\beta_1}$, which is estimated as
-`r round(2^coef(fit_liberia)$beta[["log(elevation)"]], 2)`, with a 95%
-confidence interval from `r round(2^elevation_ci[[1]], 2)` to
-`r round(2^elevation_ci[[2]], 2)`. The covariance parameters are
+a standard logistic regression model. Because the distance to the coast
+enters the model on the log scale, doubling the distance multiplies the
+odds of testing positive by $2^{\beta_1}$, which is estimated as
+`r round(2^coef(fit_liberia)$beta[["log(coast_km)"]], 2)`, with a 95%
+confidence interval from `r round(2^coast_ci[[1]], 2)` to
+`r round(2^coast_ci[[2]], 2)`. The covariance parameters are
 interpreted as in a linear geostatistical model, but on the scale of the
 linear predictor, here the log-odds. The estimate of $\sigma^2$,
 `r round(coef(fit_liberia)$sigma2, 3)`, quantifies the residual spatial
-variation in the log-odds that is not explained by elevation. The
+variation in the log-odds that is not explained by the distance to the
+coast. The
 estimate of $\phi$, `r round(coef(fit_liberia)$phi, 1)` km, corresponds
 to a practical range, the distance at which the correlation falls to
 0.05, of about $\log(20) \times `r round(coef(fit_liberia)$phi, 1)`
@@ -2186,7 +2220,7 @@ start_liberia <- coef(fit_liberia)
 start_liberia$tau2 <- 0.1
 
 # Refit the model with a nugget effect
-fit_liberia_nugget <- glgpm(npos ~ log(elevation) + gp(nugget = TRUE),
+fit_liberia_nugget <- glgpm(npos ~ log(coast_km) + gp(nugget = TRUE),
                             denominator = ntest, data = liberia,
                             distance_crs = 32629,
                             start_pars = start_liberia,
@@ -2369,7 +2403,7 @@ of each other, so the data hold almost no information on scales of 1 to
 its limit with independent location effects. In other words, a model
 with no spatial correlation fits these data as well as the spatial model
 (@sec-check-fit). The Liberia data of @sec-liberia-estim1 are different.
-The log-likelihood of a model with independent effects is about 5 units
+The log-likelihood of a model with independent effects is about 8 units
 below that of the spatial model, so those data support spatial
 correlation. The log-likelihood of a Binomial or Poisson geostatistical
 model is not known exactly and is approximated by Monte Carlo
@@ -2536,7 +2570,7 @@ refit the same model to `sim_data` as follows.
 ```{r}
 #| label: refit-liberia-simulation
 #| eval: false
-fit_liberia_sim <- glgpm(formula = npos ~ log(elevation) + gp(),
+fit_liberia_sim <- glgpm(formula = npos ~ log(coast_km) + gp(),
                          data = sim_data,
                          family = "binomial",
                          denominator = ntest,
@@ -3090,7 +3124,7 @@ an_error <- loglik_error(an_weights)
 an_screen_run <- check_data(an_checks,
                             "Other maxima")[["Screen of short scales"]]
 stopifnot(2 * liberia_error < 0.01, abs(an_limit) < 2 * an_error,
-          round(-liberia_limit) == 5, an_screen_run == "not run")
+          round(-liberia_limit) == 8, an_screen_run == "not run")
 stopifnot(is.numeric(liberia_limit), is.numeric(an_limit),
           is.numeric(liberia_weights[["Effective draws"]]))
 ```
@@ -3411,7 +3445,7 @@ fitted.
 
 ```{r}
 #| label: liberia-nugget-parameters
-liberia_parameters <- glgpm_parameters(npos ~ log(elevation) +
+liberia_parameters <- glgpm_parameters(npos ~ log(coast_km) +
                                          gp(nugget = TRUE),
                                        data = liberia,
                                        family = "binomial")
@@ -3625,7 +3659,7 @@ fixed-effects design matrix $D$.
     with three columns, the variable for which the cloud variogram is to
     be computed and two columns corresponding to the location of the
     data. Then, use this function to create the cloud variogram for the
-    model for river blindness in @eq-liberia-bin-mixed-elev. How does
+    model for river blindness in @eq-liberia-bin-mixed-coast. How does
     this compare to the empirical variogram that takes the averages
     within predefined distance classes, as shown in @fig-liberia-variog?
 
