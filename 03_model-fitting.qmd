@@ -255,7 +255,7 @@ of different geostatistical models.
 The other type of aggregated count data that we consider are unbounded
 counts. The Anopheles mosquitoes dataset (@sec-mosq-data-ch1) is an
 example of this, since there is no upper limit to the number of
-mosquitoes that can be trapped at a location. Let us consider the
+mosquitoes that can be collected at a location. Let us consider the
 covariate represented by elevation. In this case, the simplest model
 that can be used to analyse the data is a Poisson regression, where the
 linear predictor is defined as the log of the mean number of mosquitoes
@@ -263,8 +263,9 @@ linear predictor is defined as the log of the mean number of mosquitoes
 should be generated using the log transformed counts of mosquitoes. In
 this instance, to avoid taking the log of zero, we can add 1 to the
 reported counts, if required. The variable `An.gambiae` in the
-`anopheles` dataset does not contain any 0, hence we simply apply the
-log transformation without adding 1.
+`anopheles` dataset does not contain any 0, because the locations are
+places where *An. gambiae* was found (@sec-mosq-data-ch1). We therefore
+apply the log transformation without adding 1.
 
 ```{r}
 #| label: fig-logcounts-elev-mosq
@@ -841,8 +842,8 @@ accounting for overdispersion.
 We now illustrate how to fit a generalized linear mixed, using the
 `anopheles` dataset as an example. We consider two models, an
 intercept-only model and one that uses elevation as a covariate. Let
-$\mu(x_i)$ be the number of mosquitoes captured at a location $x_i$.
-Then the linear predictor with elevation as a covariate takes the form
+$\mu(x_i)$ be the expected number of mosquitoes collected at a location
+$x_i$. Then the linear predictor with elevation as a covariate takes the form
 $$
 \log\{\mu_i\} = \beta_{0} + \beta_{1} d(x_i) + Z_i
 $$ {#eq-anopheles-glmm}
@@ -987,7 +988,7 @@ knitr::kable(
 The estimated fixed effects for the model including elevation are
 reported in @tbl-glmer-elevation-coef. The estimated regression
 coefficient associated with elevation, $\beta_1$, is negative and
-statistically significant, suggesting that mosquito abundance decreases
+statistically significant, suggesting that the expected count decreases
 as elevation increases. Since the model uses a logarithmic link
 function, exponentiating the coefficient gives the multiplicative effect
 on the expected mosquito count. In this case, a one-standard-deviation
@@ -2060,7 +2061,9 @@ area sampled, or the duration of sampling. Including this exposure
 allows $\lambda(x_i)$ to be interpreted as the expected number of
 vectors per unit of sampling effort. When comparable effort information
 is unavailable, the model instead describes the expected observed count
-under the sampling design used.
+under the sampling design used. This is the case for the *Anopheles*
+data of @sec-mosq-data-ch1, which do not record how the mosquitoes were
+collected or with what effort.
 
 In all three models, namely @eq-lp-bin, @eq-lp-bin-ind and
 @eq-poisson-lp, one might consider including an additional independent
