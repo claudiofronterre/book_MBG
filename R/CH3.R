@@ -115,13 +115,6 @@ saveRDS(an_fit, file = "data/an_fit.rds")
 data(liberia)  # from RiskMap
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
 
-# Distance in km to the coastline saved by R/CH2.R, as in the chunk
-# liberia-coast-distance of Chapter 3
-coastline <- readRDS("data/ne_10m_coastline.rds")
-nearest <- st_nearest_feature(liberia, coastline)
-liberia$coast_km <- as.numeric(
-  st_distance(liberia, coastline[nearest, ], by_element = TRUE)
-) / 1000
 
 ## --- 6a. Main Binomial geostatistical model (no nugget), used
 ##         throughout Sec. "Example: river-blindness in Liberia"

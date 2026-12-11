@@ -469,7 +469,7 @@ coastline <- ne_download(scale = 10, type = "coastline",
                          returnclass = "sf")
 ```
 
-The coastline is made of several thousand lines. For each survey location, `st_nearest_feature()` finds the nearest of these lines, and `st_distance()` with `by_element = TRUE` computes the distance from each location to its own nearest line. Because the coordinates are longitude and latitude, sf computes these distances on the sphere, in metres, without a projected CRS.
+The coastline is made of several thousand lines. For each survey location, `st_nearest_feature()` finds the nearest of these lines, and `st_distance()` with `by_element = TRUE` computes the distance from each location to its own nearest line. Because the coordinates are longitude and latitude, sf computes these distances on the sphere, in metres, without a projected CRS. The `liberia` dataset of RiskMap already contains the result, in the column `coast_km`, which the following code recomputes.
 
 ```{r}
 #| label: coast-distance

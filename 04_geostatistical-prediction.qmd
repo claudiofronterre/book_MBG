@@ -20,6 +20,7 @@ editor:
 | `plot_prediction()` | *RiskMap* | Mapping predictive summaries at locations, across areas or both |
 | `assess_extrapolation()` | *RiskMap* | Locating predictions that extrapolate in space or in the covariates |
 | `plot_extrapolation()` | *RiskMap* | Mapping where predictions extrapolate |
+| `to_table()` | *RiskMap* | Formatting predictions for areas and the scores of a cross-validation as a table |
 | `create_convex_hull()` | *RiskMap* | Creating a study area from the convex hull of the sampled locations |
 | `assess_fit()` | *RiskMap* | Checking whether a model could have produced features of the observed data |
 | `plot_predictive_check()` | *RiskMap* | Drawing the features of the observed data against those of simulated datasets |
@@ -116,27 +117,14 @@ library(rnaturalearth)
 library(RiskMap)
 ```
 
-We then refit the model of @sec-liberia-estim1, which uses the log of the distance to the coast and a spatial Gaussian process, with no nugget.
-The distance is computed as in @sec-coast-distance.
+We then refit the model of @sec-liberia-estim1, which uses the log of the distance to the coast, given in the column `coast_km` of `liberia`, and a spatial Gaussian process, with no nugget.
 
 ```{r}
 #| label: refit-liberia-model
 #| eval: false
+# Refit the river blindness model from Chapter 3
 data(liberia)
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
-
-# Download the coastline of the world from Natural Earth
-coastline <- ne_download(scale = 10, type = "coastline",
-                         category = "physical",
-                         returnclass = "sf")
-
-# Distance in km from each village to the nearest line of the coastline
-nearest <- st_nearest_feature(liberia, coastline)
-liberia$coast_km <- as.numeric(st_distance(liberia,
-                                           coastline[nearest, ],
-                                           by_element = TRUE)) / 1000
-
-# Refit the river blindness model from Chapter 3
 fit_liberia <- glgpm(npos ~ log(coast_km) + gp(),
                      denominator = ntest, data = liberia,
                      distance_crs = 32629,
@@ -148,7 +136,7 @@ fit_liberia <- glgpm(npos ~ log(coast_km) + gp(),
 Next, we prepare the study boundary, a regular prediction grid and the distance to the coast at the grid locations.
 The `newdata` argument of `predict()` takes these locations and covariates together in one spatial object, so their rows remain aligned.
 We add the covariates as new columns of the grid created by `create_grid()`, which keeps the record of its cells and study boundary that later calculations and maps use.
-We compute the distance to the coast at the grid locations in the same way and from the same coastline as at the villages.
+We compute the distance to the coast at the grid locations as in @sec-coast-distance, from the same coastline as the distances of the villages.
 Predicting with a covariate computed differently from the one used to fit the model would introduce an avoidable inconsistency.
 
 ```{r}
@@ -156,11 +144,6 @@ Predicting with a covariate computed differently from the one used to fit the mo
 #| include: false
 data(liberia)
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
-coastline <- readRDS("data/ne_10m_coastline.rds")
-nearest <- st_nearest_feature(liberia, coastline)
-liberia$coast_km <- as.numeric(st_distance(liberia,
-                                           coastline[nearest, ],
-                                           by_element = TRUE)) / 1000
 fit_liberia <- readRDS("data/fit_Liberia.rds")
 liberia_adm0 <- readRDS("data/lbr_adm0_geoboundaries.rds") |>
   st_transform(crs = 32629)
@@ -211,8 +194,12 @@ liberia_adm0 <- gb_get_adm0("Liberia") |>
 liberia_grid <- create_grid(liberia_adm0, spacing = 5,
                             distance_units = "km", keep = "overlap")
 
-# Distance in km to the coast, in longitude and latitude as for the
-# villages
+# Download the coastline of the world from Natural Earth
+coastline <- ne_download(scale = 10, type = "coastline",
+                         category = "physical",
+                         returnclass = "sf")
+
+# Distance in km to the coast, in longitude and latitude
 grid_lonlat <- st_transform(liberia_grid, crs = 4326)
 nearest <- st_nearest_feature(grid_lonlat, coastline)
 liberia_grid$coast_km <- as.numeric(st_distance(grid_lonlat,
@@ -1238,7 +1225,7 @@ knitr::include_graphics(if (knitr::is_latex_output()) {
 ### Checking whether the model reproduces the data {#sec-predictive-check}
 
 Before asking how well a model predicts, we can ask whether it could have produced the data.
-We simulate many datasets from the fitted model, at the surveyed villages and with the numbers of people tested in the survey, and compare features of the simulated datasets with the same features of the observed one.
+We simulate many datasets from the fitted model, each with new outcomes at the sampled locations and everything else as in the data, and compare features of the simulated datasets with the same features of the observed one.
 This is the idea of posterior predictive checks in Bayesian analysis [@gelman1996posterior], with the parameters fixed at their maximum likelihood estimates because our models are not Bayesian.
 Each simulated dataset comes from a new surface $S(x)$, so the model must reproduce a feature through its structure, and not because the surface has adapted to the observed data.
 @fig-predictive-check shows the steps.
@@ -1275,8 +1262,7 @@ fit_m0 <- glgpm(npos ~ gp(),
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
 
-# Linear spline of the distance to the coast with a change of slope
-# at 40 km
+# Linear spline of the distance to the coast, change of slope at 40 km
 fit_m2 <- glgpm(npos ~ coast_km + pmax(coast_km - 40, 0) + gp(),
                 denominator = ntest, data = liberia,
                 distance_crs = 32629, seed = 2026,
@@ -1288,18 +1274,18 @@ fit_m2 <- glgpm(npos ~ coast_km + pmax(coast_km - 40, 0) + gp(),
 liberia_models <- list(M0 = fit_m0, M1 = fit_liberia, M2 = fit_m2)
 ```
 
-Which features should we compare?
-Each feature asks the model one question, and the check answers only that question.
-The correlation between the empirical logit of prevalence and the log distance to the coast asks whether the model reproduces how strongly the two are linearly related.
-The standard deviation of prevalence asks whether the model makes the villages as different from each other as they are.
-A model with the log distance and $S(x)$ is likely to reproduce both, because the coefficient of the log distance is estimated from that relationship in the data, and the variance of $S(x)$ from how much the villages differ.
-Features like these are most useful to show that a model leaves something out.
+We must first choose which features to compare.
+Each feature tells us about only one aspect of the model, so the choice depends on what we want to find out.
+To show how the check works, we consider two simple features, the correlation between the empirical logit of prevalence and the log distance to the coast, and the standard deviation of prevalence.
+The first tells us whether the model reproduces the strength of that relationship, and the second whether it makes the villages as different from each other as they are.
+Simple features are most useful to reveal that a model leaves something out, and the correlation is a clear example.
+If prevalence is related to the distance to the coast and a model leaves it out, few of the datasets simulated from it will have a correlation as strong as the observed one.
+A model with the log distance and $S(x)$ is instead likely to reproduce both features, because the coefficient of the log distance is estimated from that relationship in the data, and the variance of $S(x)$ from how much the villages differ.
 More revealing are features that no single parameter controls, such as the distribution of prevalence across the villages and the variogram of the residuals, which shows the spatial correlation that the covariates leave.
 Features that matter for how the predictions will be used, such as the percentage of villages above a threshold for treatment, can be added to these.
 
-We start with the correlation and the standard deviation.
 The `assess_fit()` function simulates 1,000 datasets from each model and compares them with the observed one.
-Its `statistics` argument takes a function that calculates the features of a dataset, and the names of the numbers that this function returns become the titles of the panels.
+Its `statistics` argument takes a function that calculates the features of a dataset, here the correlation and the standard deviation, and the names of the numbers that this function returns become the titles of the panels.
 We pass this function in a list with `"distribution"` and `"variogram"`, which add the distribution of prevalence and the variogram of the residuals.
 
 ```{r}
@@ -1535,20 +1521,20 @@ We also looked at several features, so a single unusual result would not be deci
 To assess predictions we split the data into a *training set*, used to fit the model and to predict, and a *test set*, whose observations we compare with the predictions.
 How to split them depends on the prediction task, and we distinguish two.
 The first is to predict in an area with no data, for example to map a country from the surveys of its neighbours.
-The second is to map the outcome within the study area, between the surveyed locations, as we did for Liberia.
+The second is to map the outcome within the study area, between the sampled locations, as we did for Liberia.
 For the first task, the test sets should be whole regions, so that each is predicted from data that lie elsewhere.
 In such regions the predictions rest almost entirely on the covariates, because far from the data $S(x)$ only adds uncertainty (@sec-extrapolation), and what we assess is mainly the predictive power of the covariates.
 For the second task, single locations spread over the study area are a better choice.
 
 The principle behind both is that test locations should be about as far from the training data as the prediction locations are from the data [@mila2022].
 If the test locations are closer, the model looks better than it is for the prediction task.
-If they are further away, as when whole regions are held out but the map fills the gaps between the surveyed locations, it looks worse [@wadoux2021].
+If they are further away, as when whole regions are held out but the map fills the gaps between the sampled locations, it looks worse [@wadoux2021].
 We consider two splits for Liberia.
 In *leave-one-out* cross-validation each village is predicted from all the others.
 In *cluster* cross-validation the villages are grouped into ten spatial clusters with the k-means algorithm, and each cluster is predicted from the other nine.
 The `create_test_sets()` function makes both.
-It also divides the locations at random (`method = "random"`), or draws test sets of locations that are at least `min_dist` apart (`method = "spaced"`).
-That distance separates the test locations from each other and not from the training data.
+It also divides the locations at random (`method = "random"`), or draws test sets of locations that are at least `min_dist` apart (`method = "spaced"`), so that each test set is spread over the study area.
+The distance is between the test locations, which can still be close to the training data.
 
 ```{r}
 #| label: create-liberia-test-sets
@@ -1615,7 +1601,8 @@ liberia_clusters <- assess_prediction(liberia_models, cluster_sets,
                                       messages = FALSE)
 ```
 
-With `refit = TRUE`, each model is fitted again to every training set, and we explain in @sec-cv-refit why this matters when we compare models.
+With `refit = TRUE`, each model is fitted again to every training set.
+This matters when we compare models by their scores, as here, but not when we only check the calibration of one model, as we explain in @sec-cv-refit.
 Each call assesses all the models on the same test sets, and computes the calibration and the two scores that we introduce below.
 
 ### Assessing calibration with the probability integral transform {#sec-anpit}
@@ -1631,7 +1618,6 @@ A more complete check considers every quantile of the predictive distributions a
 If $F_i$ denotes the cumulative distribution function of the predictive distribution of the $i$-th held-out observation $y_i$, its *probability integral transform* (PIT) is $F_i(y_i)$ [@dawid1984].
 For a continuous outcome, when each $F_i$ is the correct distribution, the PIT values follow a uniform distribution between 0 and 1.
 Every observation has its own predictive distribution, with its own mean and spread, and the PIT brings all of them to a common scale.
-
 Departures from a uniform distribution tell us what is wrong with the predictions.
 We illustrate this with simulated Gaussian outcomes, each with its own mean, and four sets of predictive distributions.
 One set is correct, one has too small a variance, one has too large a variance and one has means that are too low.
@@ -1700,11 +1686,10 @@ lambda <- 5
 alpha <- 0.5
 counts <- rnbinom(200, size = 1 / alpha, mu = lambda)
 
-# Average nonrandomized PIT at the values u, with cdf(y) the
-# predictive distribution function
-compute_anpit <- function(u, y, cdf) {
-  lower <- cdf(y - 1)
-  upper <- cdf(y)
+# Average nonrandomized PIT at the values u. For each observation,
+# lower and upper are the probabilities that its predictive
+# distribution gives to a count below it, and to one at or below it
+compute_anpit <- function(u, lower, upper) {
   sapply(u, function(v) {
     mean(pmin(pmax((v - lower) / (upper - lower), 0), 1))
   })
@@ -1714,11 +1699,12 @@ u <- seq(0, 1, length.out = 101)
 negative_binomial_cdf <- function(y) {
   pnbinom(y, size = 1 / alpha, mu = lambda)
 }
-poisson_cdf <- function(y) ppois(y, lambda)
 anpit_data <- data.frame(
   u = rep(u, 2),
-  anpit = c(compute_anpit(u, counts, negative_binomial_cdf),
-            compute_anpit(u, counts, poisson_cdf)),
+  anpit = c(compute_anpit(u, negative_binomial_cdf(counts - 1),
+                          negative_binomial_cdf(counts)),
+            compute_anpit(u, ppois(counts - 1, lambda),
+                          ppois(counts, lambda))),
   model = rep(c("Negative binomial", "Poisson"), each = length(u))
 )
 ggplot(anpit_data, aes(x = u, y = anpit)) +
@@ -1736,29 +1722,26 @@ As in the predictive check of @sec-predictive-check, we can also simulate datase
 
 ```{r}
 #| label: anpit-zero-check
-# Percentage of zeros in 1,000 datasets of 200 counts simulated from
-# each distribution
-simulate_zeros <- function(simulate) {
-  replicate(1000, 100 * mean(simulate(200) == 0))
-}
+# Percentage of zeros in the 200 counts
 zeros_observed <- 100 * mean(counts == 0)
-zeros_poisson <- simulate_zeros(function(n) rpois(n, lambda))
-zeros_negative_binomial <- simulate_zeros(function(n) {
-  rnbinom(n, size = 1 / alpha, mu = lambda)
-})
+
+# Compare it with 1,000 datasets simulated from a distribution
+check_zeros <- function(simulate) {
+  zeros <- replicate(1000, 100 * mean(simulate(200) == 0))
+  c("Observed" = zeros_observed, "Median" = median(zeros),
+    "At or above" = 100 * mean(zeros >= zeros_observed))
+}
+zeros_check <- rbind(
+  "Poisson" = check_zeros(function(n) rpois(n, lambda)),
+  "Negative binomial" = check_zeros(function(n) {
+    rnbinom(n, size = 1 / alpha, mu = lambda)
+  })
+)
+zeros_check
 ```
 
-```{r}
-#| label: anpit-zero-check-summary
-#| include: false
-poisson_reached <- mean(zeros_poisson >= zeros_observed)
-negative_binomial_reached <- mean(zeros_negative_binomial >=
-                                    zeros_observed)
-```
-
-Of the 200 counts, `r zeros_observed`% are zero.
-The datasets simulated from the Poisson distribution have a median of `r median(zeros_poisson)`% zeros, and `r if (poisson_reached == 0) "none of them has" else paste0("only ", round(100 * poisson_reached, 1), "% of them have")` as many zeros as the counts.
-Under the negative binomial distribution, `r round(100 * negative_binomial_reached)`% of the datasets have at least as many.
+The first two columns give the percentage of zeros in the counts and the median percentage in the simulated datasets, and the last one the percentage of datasets with at least as many zeros as the counts.
+`r if (zeros_check["Poisson", "At or above"] == 0) "None" else paste0("Only ", round(zeros_check["Poisson", "At or above"], 1), "%")` of the datasets simulated from the Poisson distribution reach the observed percentage, against `r round(zeros_check["Negative binomial", "At or above"])`% of those simulated from the negative binomial distribution.
 The share of zeros points to the same problem as the AnPIT curve, a lower tail of the Poisson distribution that is too thin.
 
 In cross-validation, $F_i$ is the predictive distribution of the $i$-th held-out outcome given the training data.
@@ -1796,7 +1779,8 @@ area_range <- function(result, column) {
 cluster_areas <- summary(liberia_clusters)
 ```
 
-The curves in @fig-liberia-anpit stay close to the identity line, and inside their bands, for the three models and both splits.
+The curves in @fig-liberia-anpit stay close to the identity line for the three models and both splits.
+All of them are inside their bands except that of $M_1$ in cluster cross-validation, which leaves its band slightly at values of $u$ around 0.35 and at its two ends.
 The area between a curve and the identity line summarises the departure in one number, which RiskMap reports as `PIT_area`.
 A correct model does not give an area of zero, because the test observations are finite in number, because neighbouring observations tend to lie above or below their predictions together, and because the parameters were estimated from the same data.
 To find the areas that a correct model gives, RiskMap simulates 999 datasets from an approximation to the fitted model and cross-validates each of them as it did the data, with the parameters estimated again.
@@ -1805,23 +1789,73 @@ In leave-one-out cross-validation the areas are between `r area_range(liberia_lo
 In cluster cross-validation the areas are between `r area_range(liberia_clusters, "PIT_area")[1]` and `r area_range(liberia_clusters, "PIT_area")[2]`, and their limits between `r area_range(liberia_clusters, "PIT_area_limit")[1]` and `r area_range(liberia_clusters, "PIT_area_limit")[2]`.
 Every area is below its limit, except that of $M_1$ in cluster cross-validation, `r format(cluster_areas["M1", "PIT_area"], digits = 3)` against a limit of `r format(cluster_areas["M1", "PIT_area_limit"], digits = 3)`, while the area of $M_2$ is just below its limit.
 Far from the data, then, $M_1$ and $M_2$ are at the edge of what a correct model gives.
-Between the villages we find no sign that any of the models is badly calibrated, and calibration does not choose between them.
+Between the villages the curves give no sign that any of the models is badly calibrated, and they do not choose between them.
 Below the limit, a smaller area does not mean a better model, because it mostly reflects chance, so areas should not be used to rank models.
 
+The curves summarise all the villages together.
+A model can be too certain in one place and not certain enough in another, and still look calibrated overall.
+@fig-liberia-pit-groups checks this for $M_1$ in leave-one-out cross-validation, by drawing the AnPIT curve and the histogram of the PIT for all the villages, and then separately for those within 40 km of the sea and those further inland.
+
 ```{r}
-#| label: liberia-low-villages-pit
-#| include: false
-# Leave-one-out probability under M1 of a count at or below the
-# observed one, for the villages with prevalence below 5%
-loo_m1 <- liberia_loo$scores[liberia_loo$scores$model == "M1", ]
-pit_low <- loo_m1$pit_upper[loo_m1$row %in% which(low)]
-pit_other <- loo_m1$pit_upper[!(loo_m1$row %in% which(low))]
-others_below <- sum(pit_other < 0.1)
+#| label: fig-liberia-pit-groups
+#| echo: false
+#| fig-width: 6.5
+#| fig-asp: 0.77
+#| out-width: "100%"
+#| fig-cap: "Calibration of $M_1$ in leave-one-out cross-validation, for all the villages, for those within 40 km of the sea and for those further inland, with the number of villages in brackets. (a) AnPIT curves, with the identity as the dashed line. (b) Histograms of the nonrandomized PIT, with the uniform density as the dashed line."
+loo_m1 <- subset(liberia_loo$scores, model == "M1")
+distance <- liberia$coast_km[loo_m1$row]
+groups <- list("All villages" = loo_m1,
+               "Within 40 km of the sea" = loo_m1[distance <= 40, ],
+               "Further inland" = loo_m1[distance > 40, ])
+names(groups) <- paste0(names(groups), " (", sapply(groups, nrow), ")")
+
+# AnPIT of each group at the values u
+group_anpit <- function(u) {
+  do.call(rbind, lapply(names(groups), function(name) {
+    data.frame(group = factor(name, levels = names(groups)), u = u,
+               anpit = compute_anpit(u, groups[[name]]$pit_lower,
+                                     groups[[name]]$pit_upper))
+  }))
+}
+curves_plot <- ggplot(group_anpit(seq(0, 1, by = 0.01)),
+                      aes(x = u, y = anpit)) +
+  geom_abline(linetype = "dashed") +
+  geom_line(colour = "#00857F", linewidth = 0.7) +
+  facet_wrap(~ group) +
+  scale_x_continuous(breaks = c(0, 0.5, 1)) +
+  scale_y_continuous(breaks = c(0, 0.5, 1)) +
+  labs(x = "u", y = "AnPIT(u)") +
+  theme_minimal()
+
+# The AnPIT increases over a bar by the share of the PIT in that bar
+bars <- group_anpit(seq(0, 1, by = 0.1))
+bars$density <- ave(bars$anpit, bars$group,
+                    FUN = function(x) c(NA, diff(x) / 0.1))
+histograms_plot <- ggplot(bars[bars$u > 0, ],
+                          aes(x = u - 0.05, y = density)) +
+  geom_col(width = 0.1, fill = "#9BBFB8", colour = "white") +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  facet_wrap(~ group) +
+  scale_x_continuous(breaks = c(0, 0.5, 1)) +
+  labs(x = "PIT", y = "Density") +
+  theme_minimal()
+curves_plot / histograms_plot +
+  plot_layout(heights = c(1.35, 1)) +
+  plot_annotation(tag_levels = "a", tag_prefix = "(",
+                  tag_suffix = ")") &
+  theme(panel.spacing.x = unit(1, "lines"))
 ```
 
-The curves summarise all the villages, so a few badly predicted ones hardly move them.
-In leave-one-out cross-validation, $M_1$ gave a count at or below the observed one a probability below 0.1 in `r sum(pit_low < 0.1)` of the `r n_low` coastal villages of @sec-predictive-check, and in `r if (others_below == 0) "none" else others_below` of the other `r length(pit_other)` villages.
-$M_1$ predicts too high a prevalence there, as the predictive check suggested.
+Over all the villages, the curve stays close to the identity line and the histogram has no clear shape.
+Near the sea the histogram has a U shape, so the predictions there are too narrow.
+Further inland the tails are almost empty, so the predictions are too wide.
+A likely reason is that $S(x)$ has the same variance everywhere, whereas prevalence varies more near the sea than further inland.
+To make the same figure for other groups, the scores of the cross-validation, `liberia_loo$scores`, contain the values of $F_i(y_i - 1)$ and $F_i(y_i)$ in @eq-anpit in the columns `pit_lower` and `pit_upper`, which the function `compute_anpit()` written above takes.
+
+It is worth checking calibration within a few groups that matter for how the predictions will be used, such as regions or urban and rural areas, or that the predictive check points to, as the coast does here.
+The groups should be chosen before looking at their calibration, and from what we know about the locations rather than from the observed outcomes.
+They should also be few and not too small, because with many groups some will look badly calibrated by chance.
 
 ### Comparing models with scoring rules {#sec-cv-scores}
 
@@ -1834,7 +1868,7 @@ where $\mathbf{1}(\cdot)$ is the indicator function.
 For a binomial outcome with $n_i$ people tested the integral becomes a sum over the possible counts,
 $$\text{CRPS}(F_i, y_i) = \sum_{k=0}^{n_i} \left[ F_i(k) - \mathbf{1}(k \geq y_i) \right]^2.$$
 Lower values are better.
-The CRPS has the units of the outcome, which are counts of positive people here, so villages where more people were tested weigh more.
+The CRPS has the units of the outcome, which are counts for a binomial outcome, so locations where more people were tested weigh more.
 
 The *scaled CRPS* (SCRPS) of @bolin2023 divides the CRPS by the spread that the predictive distribution expects of itself.
 As reported by RiskMap, it is
@@ -1842,7 +1876,8 @@ $$\text{SCRPS}(F_i, y_i) = \frac{1}{2} \left[ 1 + \frac{\text{CRPS}(F_i, y_i)}{\
 where $\text{CRPS}(F_i, F_i)$ is the expected CRPS when the observation is drawn from $F_i$.
 This is the negative of the score of @bolin2023, so that lower values are better for both scores.
 Observations with a large predictive variance dominate the average CRPS but not the average SCRPS, which gives similar weight to all observations.
-The CRPS is preferable when errors in large counts matter more, and the SCRPS when all locations matter equally.
+The predictive variance is large far from the data and, for counts, where many people are tested or many cases are expected.
+The CRPS is preferable when errors at these locations matter more, and the SCRPS when all locations matter equally.
 
 Let $m_j$ be the number of observations in the $j$-th of $T$ test sets, and $r_M(x)$ the score of model $M$ at location $x$.
 The average score over all test observations is
@@ -1850,7 +1885,7 @@ $$\bar{r}_M = \frac{1}{\sum_{j=1}^T m_j} \sum_{j=1}^{T} \sum_{k=1}^{m_j} r_{M}\l
 where $x_{jk}$ is the $k$-th location of the $j$-th test set.
 All models are scored on the same observations, so we compare two of them through the differences of their scores at each observation.
 The mean difference and its standard error tell us whether the models differ by more than chance.
-The standard error treats the villages as independent, so it is only approximate.
+The standard error treats the observations as independent, so it is only approximate.
 
 #### Example: scores of three models for river blindness in Liberia
 
@@ -1858,14 +1893,18 @@ The `summary()` of a cross-validation gives the average scores of each model, an
 
 ```{r}
 #| label: compare-liberia-scores
-loo_summary <- summary(liberia_loo, reference = "M1")
-cluster_summary <- summary(liberia_clusters, reference = "M1")
-loo_summary
+summary(liberia_loo, reference = "M1")
 ```
+
+The same call with `liberia_clusters` gives the scores of the cluster cross-validation, and @tbl-liberia-cv-scores puts the two together.
+For a report, `to_table()` formats the scores of one cross-validation as a table.
 
 ```{r}
 #| label: tbl-liberia-cv-scores
+#| echo: false
 #| tbl-cap: "Average CRPS and SCRPS of three models for river blindness in Liberia, in leave-one-out (LOO) and cluster cross-validation with refitted parameters. Each average is followed by its mean difference from $M_1$, with the standard error in brackets. Lower scores are better."
+loo_summary <- summary(liberia_loo, reference = "M1")
+cluster_summary <- summary(liberia_clusters, reference = "M1")
 # Average score and its difference from M1, with the standard error
 format_scores <- function(x, score) {
   difference <- sprintf("%+.2f (%.2f)",
@@ -1889,7 +1928,6 @@ knitr::kable(score_table,
              align = c("l", rep("r", 8)))
 ```
 
-The results are in @tbl-liberia-cv-scores.
 In leave-one-out cross-validation, $M_1$ and $M_2$ have about the same CRPS, and their difference is well within its standard error, so between the villages the data do not settle whether the logarithm or the spline is better, the question that Chapter 3 left open.
 $M_0$, without the distance to the coast, has a higher CRPS than $M_1$, by about one and a half standard errors, and the SCRPS gives the same picture.
 Between the villages, then, the distance to the coast helps, but only a little.
@@ -1925,9 +1963,13 @@ At most villages the difference is small.
 ### Re-estimating the parameters, and other sources of optimism {#sec-cv-refit}
 
 By default, `assess_prediction()` keeps the parameters at the estimates from all the data (`refit = FALSE`) and conditions only the predictions on the training set.
-This is much faster, but the test observations have then contributed to the estimates, so the scores are optimistic.
-The optimism is larger for models with more parameters, and when the test sets are spatial clusters.
-It is close to the in-sample assessment that a penalty such as that of AIC corrects.
+This is much faster than refitting the model to every training set (`refit = TRUE`), and whether it is enough depends on the question.
+To check the calibration of a single model, it is enough.
+The limit and the band of a correct model come from the same procedure, with the parameters kept fixed, and in our simulation studies fixed parameters rejected correct models as rarely as refitted ones and detected miscalibrated models at least as often.
+To compare models by their scores, it is not enough, and we should refit the parameters.
+The test observations have contributed to the estimates, so the scores are optimistic, and more so for models with more parameters, which are then favoured in the comparison.
+The optimism is also larger when the test sets are spatial clusters.
+It is close to that of the in-sample assessment that a penalty such as that of AIC corrects.
 To see its size, we add to $M_1$ four covariates of independent standard normal noise, which have nothing to do with the disease.
 
 ```{r}
@@ -1965,8 +2007,11 @@ liberia_loo_refit <- assess_prediction(all_models, loo_sets,
                                        messages = FALSE)
 ```
 
+@tbl-liberia-cv-refit compares the average CRPS of the models in the two assessments, again taken from their `summary()` with $M_1$ as the reference.
+
 ```{r}
 #| label: tbl-liberia-cv-refit
+#| echo: false
 #| tbl-cap: "Average CRPS in leave-one-out cross-validation with the parameters fixed at the estimates from all the data and with the parameters refitted to each training set. $M_3$ has four covariates of noise. The differences from $M_1$ are followed by their standard errors in brackets. Lower scores are better."
 fixed_summary <- summary(liberia_loo_fixed, reference = "M1")
 refit_summary <- summary(liberia_loo_refit, reference = "M1")
@@ -1984,31 +2029,6 @@ knitr::kable(refit_table,
 ```
 
 ```{r}
-#| label: repeat-liberia-noise
-#| eval: false
-# Difference of the mean CRPS from M1 for one set of noise covariates
-noise_difference <- function(seed) {
-  data <- add_noise(liberia, seed)
-  fit_model <- function(formula) {
-    glgpm(formula, denominator = ntest, data = data,
-          distance_crs = 32629, seed = 2026, family = "binomial",
-          messages = FALSE)
-  }
-  models <- list(
-    M1 = fit_model(npos ~ log(coast_km) + gp()),
-    M3 = fit_model(npos ~ log(coast_km) + noise1 + noise2 +
-                     noise3 + noise4 + gp())
-  )
-  sapply(c(fixed = FALSE, refitted = TRUE), function(refit) {
-    result <- assess_prediction(models, loo_sets, refit = refit,
-                                seed = 2026, messages = FALSE)
-    summary(result, reference = "M1")["M3", "CRPS_difference"]
-  })
-}
-noise_differences <- sapply(3000 + 1:20, noise_difference)
-```
-
-```{r}
 #| label: liberia-noise-summary
 #| include: false
 refitted_worse <- sum(noise_differences["refitted", ] > 0)
@@ -2020,17 +2040,15 @@ optimism <- 100 * (refit_summary["M1", "CRPS"] /
 
 With fixed parameters, the four useless covariates cost nothing in @tbl-liberia-cv-refit, because the test data have helped to estimate their effects, and $M_3$ scores about as well as $M_1$, even slightly better.
 Refitting the parameters to each training set shows their cost.
-In 20 sets of noise covariates, $M_3$ had a higher CRPS than $M_1$ in `r refitted_worse` with refitted parameters, by `r format(round(refitted_mean, 2), nsmall = 2)` on average, whereas with fixed parameters it had a lower CRPS than $M_1$, by `r format(round(-fixed_mean, 2), nsmall = 2)` on average.
+We repeated the comparison with 20 sets of noise covariates.
+With refitted parameters, $M_3$ had a higher CRPS than $M_1$ in `r refitted_worse` of them, by `r format(round(refitted_mean, 2), nsmall = 2)` on average, whereas with fixed parameters it had a lower CRPS than $M_1$, by `r format(round(-fixed_mean, 2), nsmall = 2)` on average.
 Refitting also raises the scores of the models themselves, by `r round(optimism)`% for $M_1$, which is optimism that fixed parameters hide.
 
 Simulation studies that we carried out with 100 locations show the same on a larger scale.
 We compared the true model with one that adds six covariates of smooth spatial noise, for Gaussian, Poisson and binomial outcomes and for several kinds of test sets.
 With fixed parameters, the cross-validated CRPS chose the model with noise in 81% to 94% of the datasets, and with refitted parameters in 9% to 18%, close to the 7% to 12% of datasets in which that model really predicted better at new locations.
 The optimism of fixed parameters was largest when the test sets were spatial clusters.
-We should therefore refit the parameters (`refit = TRUE`) whenever we compare models by their scores.
 Models that differ only in their covariance structure, for example with and without a nugget, usually predict new locations almost equally well, and with about 100 locations no criterion separates them reliably.
-Fixed parameters serve to check the calibration of a single model, because the limit and the band of a correct model come from the same procedure.
-In our simulation studies, fixed parameters rejected correct models as rarely as refitted ones and detected miscalibrated models at least as often.
 
 There are two other sources of optimism.
 Choices made by looking at all the data, such as the 40 km change of slope of $M_2$, favour the models they were made for, and no split of the data removes that advantage.

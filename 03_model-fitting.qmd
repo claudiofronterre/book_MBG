@@ -99,36 +99,10 @@ Chapter 1 of @weisberg2014).
 
 Let us first consider the example of the river blindness data in Liberia
 (@sec-rb-ch1), and examine the association between prevalence and the
-distance from each village to the coast. We compute this distance as in
-@sec-coast-distance, from the coastline of the world provided by Natural
+distance from each village to the coast. The column `coast_km` of the
+`liberia` dataset gives this distance in kilometres, computed as in
+@sec-coast-distance from the coastline of the world provided by Natural
 Earth.
-
-```{r}
-#| label: download-coastline-ch3
-#| eval: false
-library(rnaturalearth)
-
-# Download the coastline of the world at the 1:10 million scale
-coastline <- ne_download(scale = 10, type = "coastline",
-                         category = "physical",
-                         returnclass = "sf")
-```
-
-```{r}
-#| label: load-coastline-ch3
-#| include: false
-coastline <- readRDS("data/ne_10m_coastline.rds")
-```
-
-```{r}
-#| label: liberia-coast-distance
-# Distance in km from each village to the nearest line of the coastline
-liberia_sf <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
-nearest <- st_nearest_feature(liberia_sf, coastline)
-coast_distance <- st_distance(liberia_sf, coastline[nearest, ],
-                              by_element = TRUE)
-liberia$coast_km <- as.numeric(coast_distance) / 1000
-```
 
 We first generate a plot of the prevalence against the distance to the
 coast at each of the sample locations.

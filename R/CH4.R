@@ -518,8 +518,8 @@ library(terra)
 library(elevatr)
 library(geobounds)
 
-# Distance in km from points to the coastline saved by R/CH2.R,
-# computed in longitude and latitude as in Chapters 2 and 3
+# Distance in km from grid points to the coastline saved by R/CH2.R,
+# computed in longitude and latitude as in Chapter 2
 coastline <- readRDS("data/ne_10m_coastline.rds")
 coast_distance_km <- function(points) {
   points <- st_transform(points, crs = 4326)
@@ -530,7 +530,6 @@ coast_distance_km <- function(points) {
 
 data(liberia)
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
-liberia$coast_km <- coast_distance_km(liberia)
 fit_liberia <- readRDS("data/fit_Liberia.rds")
 an_fit <- readRDS("data/an_fit.rds")
 
@@ -750,8 +749,7 @@ fit_m0 <- glgpm(npos ~ gp(),
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
 
-# Linear spline of the distance to the coast with a change of slope
-# at 40 km
+# Linear spline of the distance to the coast, change of slope at 40 km
 fit_m2 <- glgpm(npos ~ coast_km + pmax(coast_km - 40, 0) + gp(),
                 denominator = ntest, data = liberia,
                 distance_crs = 32629, seed = 2026,
