@@ -1051,8 +1051,7 @@ These numbers assume that the model is correct and treat its parameters as known
 
 Counties are used here to illustrate the method.
 Under the African Programme for Onchocerciasis Control, the 20% threshold was applied to high-risk areas delineated on maps of the REMO surveys rather than to administrative units [@noma2014].
-The current guidelines of WHO take the transmission zone, an area where the parasite is transmitted by locally breeding blackflies, as the natural unit for interventions, and assess the criteria for stopping treatment in each focus or transmission zone [@who2016onchocerciasis].
-The same code applies to any such units, with their boundaries in place of `liberia_adm1`.
+The same code applies to other units, such as these areas, with their boundaries in place of `liberia_adm1`.
 
 ### Example: *Anopheles gambiae* mosquitoes in Cameroon {#sec-anopheles-pred}
 
