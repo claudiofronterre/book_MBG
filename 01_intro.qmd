@@ -52,6 +52,7 @@ The list of the R packages used in this book is provided in @tbl-packages.
 | *factoextra* (R) | Extracting and visualizing multivariate analysis results |
 | *scales* (R) | Controlling axis transformations, breaks, and labels in ggplot2 graphics |
 | *elevatr* (R) | Downloading elevation raster data for a study region |
+| *rnaturalearth* (R) | Downloading coastlines and other global vector data from Natural Earth |
 | *malariaAtlas* (R) | Accessing malaria risk and intervention data from the Malaria Atlas Project (used in Chapter @sec-case-studies) |
 | *rgee* (R) | Accessing and processing Earth observation data through Google Earth Engine |
 | *ggspatial* (R) | Adding spatial annotations and map elements to ggplot2 figures |

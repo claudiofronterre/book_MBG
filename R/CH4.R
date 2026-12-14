@@ -3,7 +3,7 @@
 ##    -> figures/joint-versus-marginal.{png,pdf}
 ##    -> figures/prediction-workflow.{png,pdf}
 ##    -> figures/validation-frame.{png,pdf}
-##    -> figures/predictive-check.{png,pdf}
+##    -> figures/simulation-check.{png,pdf}
 ## They are drawn at the PDF text width (28pc, about 4.65 in).
 ## ------------------------------------------------------------
 library(ggplot2)
@@ -273,11 +273,11 @@ draw_prediction_workflow <- function() {
   p
 }
 
-# Figure opening Section 4.4: three ways to check a model
+# Figure opening Section 4.4: two ways to check a model and its
+# predictions with the observed data
 draw_validation_frame <- function() {
   blue <- "#216B91"
   teal <- "#15766D"
-  orange <- "#B56B25"
   txt <- function(x, y, label, size = 2.4, colour = ink,
                   face = "plain", family = "sans", hjust = 0.5) {
     annotate("text", x = x, y = y, label = label, size = size,
@@ -295,22 +295,22 @@ draw_validation_frame <- function() {
                            type = "closed"))
   }
   # Rows from the top down, with their centres and the lines between
-  heights <- c(title = 0.75, ask = 1.15, obtain = 1.15, compare = 0.9,
-               look = 0.9, functions = 1.2)
+  heights <- c(title = 0.95, ask = 0.95, obtain = 1.15, compare = 0.8,
+               look = 1.15, functions = 1.2)
   bottoms <- 6.5 - cumsum(heights)
   centres <- bottoms + heights / 2
   lines <- head(bottoms, -1)
   # Columns
-  left <- c(1.2, 3.92, 6.64)
-  width <- 2.6
+  left <- c(1.55, 5.35)
+  width <- 3.6
   mid <- left + width / 2
-  right <- left[3] + width
-  column <- function(k, title, colour, fill, cells, functions) {
+  column <- function(k, title, subtitle, colour, fill, cells, functions) {
     list(box(left[k], min(bottoms), width, sum(heights), fill, NA),
          annotate("segment", x = left[k], xend = left[k] + width,
                   y = lines, yend = lines, colour = "white",
                   linewidth = 0.6),
-         txt(mid[k], centres["title"], title, 3, colour, "bold"),
+         txt(mid[k], centres["title"] + 0.15, title, 3, colour, "bold"),
+         txt(mid[k], centres["title"] - 0.22, subtitle, 2.4, colour),
          txt(mid[k], centres["ask"], cells[1], 2.4, ink, "bold"),
          txt(mid[k], centres[c("obtain", "compare", "look")],
              cells[2:4]),
@@ -323,44 +323,40 @@ draw_validation_frame <- function() {
   ggplot() +
     box(left[1], 7.2, width, 0.95) +
     txt(mid[1], 7.675, "Fitted model", 2.8) +
-    box(left[2], 7.2, right - left[2], 0.95) +
-    txt((left[2] + right) / 2, 7.88,
-        "Fitted model and prediction task", 2.8) +
-    txt((left[2] + right) / 2, 7.46,
-        "what we want to predict, and where", 2.5, muted) +
-    arr(mid[1]) + arr(mid[2]) + arr(mid[3]) +
-    column(1, "Predictive check", blue, "#F3F6F8",
+    box(left[2], 7.2, width, 0.95) +
+    txt(mid[2], 7.88, "Fitted model and prediction task", 2.8) +
+    txt(mid[2], 7.46, "what we want to predict, and where", 2.5, muted) +
+    arr(mid[1]) + arr(mid[2]) +
+    column(1, "Simulation check", "checks the model", blue, "#F3F6F8",
            c("Could the model have\nproduced the data?",
-             "datasets simulated\nfrom the fitted model",
+             paste0("datasets simulated from the\nfitted model, ",
+                    "each from\na new surface"),
              "the observed data",
-             "features such as the\nspread or a variogram"),
-           "assess_fit()\nplot_predictive_check()") +
-    column(2, "Cross-validation", teal, "#EAF3F0",
-           c("How well does the\nmodel predict new\nobservations?",
-             "predictions of some\nobservations from\nthe others",
+             paste0("features such as the\nspread, a variogram or\n",
+                    "the prevalence of areas")),
+           "assess_fit()\nplot_simulation_check()") +
+    column(2, "Cross-validation", "checks the predictions", teal,
+           "#EAF3F0",
+           c("How well does the model\npredict data it has not seen?",
+             "predictions of left-out\nobservations from the others",
              "the observations\nthat we left out",
-             "calibration and\nscoring rules"),
+             "calibration and scores,\nfor locations or for areas"),
            paste("create_test_sets()", "assess_prediction()",
                  "plot_cross_validation()", sep = "\n")) +
-    column(3, "Simulation study", orange, "#FCF1E5",
-           c("How well does the\nmodel predict\nthe targets?",
-             "predictions of targets\nfrom data simulated\nfrom a true model",
-             "the true targets,\nwhich we generated",
-             "mean squared error,\nclassification of areas"),
-           "simulate_glgpm()\nassess_simulation()") +
     label("ask", "We ask") +
     label("obtain", "We obtain") +
     label("compare", "We compare\nthem with") +
     label("look", "We look at") +
     label("functions", "RiskMap\nfunctions") +
-    coord_cartesian(xlim = c(-0.05, 9.3), ylim = c(0.4, 8.2),
+    coord_cartesian(xlim = c(-0.05, 9.0),
+                    ylim = c(min(bottoms) - 0.1, 8.2),
                     expand = FALSE) +
     theme_void() +
     theme(plot.margin = margin(2, 2, 2, 2))
 }
-
-# How a predictive check works, with constructed data, and how to read it.
-draw_predictive_check <- function() {
+# How a simulation check works, with constructed data, and how to read
+# it.
+draw_simulation_check <- function() {
   below <- "#CBE1DF"
   above <- "#99BDBA"
   line <- "#00857F"
@@ -497,13 +493,13 @@ save_prediction_figures <- function() {
          height = 7.02, device = cairo_pdf, bg = "white")
   validation <- draw_validation_frame()
   ggsave("figures/validation-frame.png", validation, width = 4.65,
-         height = 3.9, dpi = 300, bg = "white")
+         height = 3.75, dpi = 300, bg = "white")
   ggsave("figures/validation-frame.pdf", validation, width = 4.65,
-         height = 3.9, device = cairo_pdf, bg = "white")
-  check <- draw_predictive_check()
-  ggsave("figures/predictive-check.png", check, width = 4.65,
+         height = 3.75, device = cairo_pdf, bg = "white")
+  check <- draw_simulation_check()
+  ggsave("figures/simulation-check.png", check, width = 4.65,
          height = 5.35, dpi = 300, bg = "white")
-  ggsave("figures/predictive-check.pdf", check, width = 4.65,
+  ggsave("figures/simulation-check.pdf", check, width = 4.65,
          height = 5.35, device = cairo_pdf, bg = "white")
 }
 
@@ -518,24 +514,28 @@ library(terra)
 library(elevatr)
 library(geobounds)
 
+# Distance in km from grid points to the coastline saved by R/CH2.R,
+# computed in longitude and latitude as in Chapter 2
+coastline <- readRDS("data/ne_10m_coastline.rds")
+coast_distance_km <- function(points) {
+  points <- st_transform(points, crs = 4326)
+  nearest <- st_nearest_feature(points, coastline)
+  as.numeric(st_distance(points, coastline[nearest, ],
+                         by_element = TRUE)) / 1000
+}
+
 data(liberia)
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
 fit_liberia <- readRDS("data/fit_Liberia.rds")
 an_fit <- readRDS("data/an_fit.rds")
 
-## Liberia prediction grid with elevation
+## Liberia prediction grid with the distance to the coast
 ##    -> data/liberia_grid.rds
 liberia_adm0 <- readRDS("data/lbr_adm0_geoboundaries.rds") |>
   st_transform(crs = 32629)
 liberia_grid <- create_grid(liberia_adm0, spacing = 5,
                             distance_units = "km", keep = "overlap")
-
-# SRTM elevation prepared in Chapter 2, the source of the survey elevations
-liberia_elev <- rast("data/lbr_elevation_srtm.tif")
-liberia_elev[liberia_elev <= 0] <- NA
-extraction_points <- st_transform(liberia_grid, crs(liberia_elev))
-liberia_grid$elevation <- extract(liberia_elev, extraction_points,
-                                  search_radius = 5000)[[2]]
+liberia_grid$coast_km <- coast_distance_km(liberia_grid)
 
 saveRDS(liberia_grid, "data/liberia_grid.rds")
 
@@ -557,12 +557,16 @@ saveRDS(liberia_prediction, "data/liberia_prediction.rds")
 
 ## 4.2: fixed versus propagated parameter uncertainty
 ##    -> data/liberia_parameter_uncertainty.rds
+# 20,000 predictive draws (about 7 GB of memory), so that the widths
+# are compared location by location with little Monte Carlo noise
 prediction_summaries <- c("mean", "lower", "upper", "interval_width")
+more_draws <- set_control_mcmc(n_draws = 20000)
 liberia_fixed <- predict(fit_liberia,
                          newdata = liberia_grid,
                          joint = FALSE,
                          summaries = prediction_summaries,
                          level = 0.95,
+                         control_mcmc = more_draws,
                          seed = 2026,
                          messages = FALSE)
 liberia_uncertain <- predict(fit_liberia,
@@ -571,7 +575,8 @@ liberia_uncertain <- predict(fit_liberia,
                              summaries = prediction_summaries,
                              level = 0.95,
                              parameter_uncertainty = TRUE,
-                             parameter_draws = 50,
+                             parameter_draws = 200,
+                             control_mcmc = more_draws,
                              seed = 2026,
                              messages = FALSE)
 saveRDS(list(fixed = liberia_fixed, propagated = liberia_uncertain),
@@ -631,26 +636,26 @@ saveRDS(list(age15 = kenya_age15, standardised = kenya_standardised),
 ##       data/liberia_county_adults.rds, data/liberia_national.rds
 liberia_adm1 <- readRDS("data/lbr_adm1_geoboundaries.rds")
 
-# Grid of 5 km cells built from WorldPop 2011 counts of adults aged 20+
-liberia_adults <- get_worldpop("LBR", year = 2011, ages = c(20, Inf),
-                               resolution = "1km")
-adults_5km <- project(liberia_adults, "EPSG:32629", res = 1000,
-                      method = "sum") |>
-  aggregate(fact = 5, fun = "sum", na.rm = TRUE)
-names(adults_5km) <- "adults"
-county_grid <- create_grid(liberia_adm0, raster = adults_5km,
-                           keep = "overlap")
-county_grid$adults[is.na(county_grid$adults)] <- 0
+# Grid of 5 km cells built from WorldPop 2011 counts of adults aged 20+,
+# downloaded only when the saved grid does not exist
+county_grid_path <- "data/liberia_county_grid.rds"
+if (!file.exists(county_grid_path)) {
+  liberia_adults <- get_worldpop("LBR", year = 2011, ages = c(20, Inf),
+                                 resolution = "1km")
+  adults_5km <- project(liberia_adults, "EPSG:32629", res = 1000,
+                        method = "sum") |>
+    aggregate(fact = 5, fun = "sum", na.rm = TRUE)
+  names(adults_5km) <- "adults"
+  county_grid <- create_grid(liberia_adm0, raster = adults_5km,
+                             keep = "overlap")
+  county_grid$adults[is.na(county_grid$adults)] <- 0
 
-# Adults in thousands, so that weighted sums are in thousands
-county_grid$adults <- county_grid$adults / 1000
-county_points <- st_transform(county_grid, crs(liberia_elev))
-county_grid$elevation <- extract(liberia_elev, county_points,
-                                 search_radius = 5000)[[2]]
-
-# Drop the few coastal cells beyond the extent of the elevation raster
-county_grid <- county_grid[!is.na(county_grid$elevation), ]
-saveRDS(county_grid, "data/liberia_county_grid.rds")
+  # Adults in thousands, so that weighted sums are in thousands
+  county_grid$adults <- county_grid$adults / 1000
+  county_grid$coast_km <- coast_distance_km(county_grid)
+  saveRDS(county_grid, county_grid_path)
+}
+county_grid <- readRDS(county_grid_path)
 
 liberia_county_area <- predict(fit_liberia,
                                newdata = county_grid,
@@ -736,7 +741,7 @@ library(dplyr)
 ##    -> data/liberia_cv_noise.rds (noise_differences)
 ##    -> data/liberia_fit_without_low.rds (fit_without_low)
 ##    -> data/liberia_prediction_without_low.rds (prediction_without_low)
-## The predictive check and the test sets of Section 4.4 take
+## The simulation check and the test sets of Section 4.4 take
 ## seconds and are computed in the chapter itself.
 ## ------------------------------------------------------------
 # Intercept only
@@ -745,8 +750,8 @@ fit_m0 <- glgpm(npos ~ gp(),
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
 
-# Linear spline of elevation with a change of slope at 150 metres
-fit_m2 <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + gp(),
+# Linear spline of the distance to the coast, change of slope at 40 km
+fit_m2 <- glgpm(npos ~ coast_km + pmax(coast_km - 40, 0) + gp(),
                 denominator = ntest, data = liberia,
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
@@ -759,8 +764,8 @@ add_noise <- function(data, seed) {
   cbind(data, noise)
 }
 
-# Log elevation and the noise
-fit_noise <- glgpm(npos ~ log(elevation) + noise1 + noise2 +
+# Log distance to the coast and the noise
+fit_noise <- glgpm(npos ~ log(coast_km) + noise1 + noise2 +
                      noise3 + noise4 + gp(),
                    denominator = ntest,
                    data = add_noise(liberia, seed = 2026),
@@ -772,7 +777,7 @@ saveRDS(list(fit_m0 = fit_m0, fit_m2 = fit_m2,
 # M1 refitted without the villages with prevalence below 5%, and its
 # predictions over the grid of Section 4.2
 other_villages <- liberia[liberia$npos / liberia$ntest >= 0.05, ]
-fit_without_low <- glgpm(npos ~ log(elevation) + gp(),
+fit_without_low <- glgpm(npos ~ log(coast_km) + gp(),
                          denominator = ntest, data = other_villages,
                          distance_crs = 32629, seed = 2026,
                          family = "binomial", messages = FALSE)
@@ -829,8 +834,8 @@ noise_difference <- function(seed) {
           messages = FALSE)
   }
   models <- list(
-    M1 = fit_model(npos ~ log(elevation) + gp()),
-    M3 = fit_model(npos ~ log(elevation) + noise1 + noise2 +
+    M1 = fit_model(npos ~ log(coast_km) + gp()),
+    M3 = fit_model(npos ~ log(coast_km) + noise1 + noise2 +
                      noise3 + noise4 + gp())
   )
   sapply(c(fixed = FALSE, refitted = TRUE), function(refit) {
@@ -843,77 +848,33 @@ noise_differences <- sapply(3000 + 1:20, noise_difference)
 saveRDS(noise_differences, "data/liberia_cv_noise.rds")
 
 ## ------------------------------------------------------------
-## 6. "True model" for the simulation study
-##    -> data/fit_sp_lib.rds (true_model)
+## 6. Cross-validation of the counties, at the end of Section 4.4
+##    -> data/liberia_cv_counties.rds (county_cv as whole, half_cv as
+##       half)
+## The simulation check of the counties and their test sets take
+## seconds and are computed in the chapter itself.
 ## ------------------------------------------------------------
-set.seed(123)
-true_model <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + gp(),
-                    denominator = ntest,
-                    model_crs = 32629,
-                    family = "binomial",
-                    data = liberia)
+# County of each village, with liberia_adm1 of Section 4.3
+village_county <- st_join(liberia, liberia_adm1)$shapeName
 
-saveRDS(true_model, file = "data/fit_sp_lib.rds")
+# One county in each test set
+county_sets <- create_test_sets(liberia, method = "leave_one_out",
+                                groups = village_county)
 
-## ------------------------------------------------------------
-## 7. Simulation study: simulate_surface() + assess_simulation() for both a
-##    pixel-level MSE assessment and an areal-level classification
-##    assessment
-##    -> data/lib_surf_sim.rds (lib_surf_sim)
-##    -> data/sim_grid_mse.rds (res_sim_grid)
-##    -> data/sim_area_cl.rds  (res_sim_area)
-## ------------------------------------------------------------
-shp <- readRDS("data/lbr_adm0_geoboundaries.rds")
-shp <- st_transform(shp, crs = 32629)
+# Predict the pooled prevalence of each county from the other counties
+county_cv <- assess_prediction(liberia_models, county_sets,
+                               refit = TRUE, pool = TRUE,
+                               seed = 2026, messages = FALSE)
 
-sim_pred_grid <- create_grid(shp, spacing = 5)
-sim_pred_grid$elevation <- terra::extract(liberia_elev,
-                                          st_coordinates(sim_pred_grid))
-
-sampling_f_lib <- function() {
-  coords_sf <- liberia[, "ntest"]
-  coords_sf <- st_transform(coords_sf, 32629)
-  coords_sf$units_m <- coords_sf$ntest
-  return(coords_sf)
-}
-
-set.seed(123)
-lib_surf_sim <- simulate_surface(n_sim = 200,
-                                 pred_grid = sim_pred_grid,
-                                 formula = ~ elevation +
-                                   pmax(elevation - 150, 0) + gp(kappa = 0.5),
-                                 sampling_f = sampling_f_lib,
-                                 family = "binomial",
-                                 par0 = coef(true_model))
-
-saveRDS(lib_surf_sim, file = "data/lib_surf_sim.rds")
-
-# 7a. Pixel-level MSE assessment (M_T vs M_C)
-res_sim_grid <- assess_simulation(lib_surf_sim,
-                                  models = list(M_T = ~ elevation +
-                                                  pmax(elevation - 150, 0) + gp(),
-                                                M_C = ~ gp()),
-                                  f_grid_target = function(x) 1 / (1 + exp(-x)),
-                                  pred_objective = "mse",
-                                  spatial_scale = "grid")
-
-saveRDS(res_sim_grid, file = "data/sim_grid_mse.rds")
-
-# 7b. Areal-level classification assessment (admin level 1)
-shp_adm <- readRDS("data/lbr_adm1_geoboundaries.rds")
-shp_adm <- st_transform(shp_adm, crs = 32629)
-
-res_sim_area <- assess_simulation(lib_surf_sim,
-                                  models = list(M_T = ~ elevation +
-                                                  pmax(elevation - 150, 0) + gp(),
-                                                M_C = ~ gp()),
-                                  f_grid_target = function(x) exp(x) / (1 + exp(x)),
-                                  f_area_target = mean,
-                                  pred_objective = "classify", shp = shp_adm,
-                                  categories = c(0, 0.2, 1),
-                                  spatial_scale = "area")
-
-saveRDS(res_sim_area, file = "data/sim_area_cl.rds")
+# Half of the villages of one county in each test set, ten times
+half_sets <- create_test_sets(liberia, method = "leave_one_out",
+                              groups = village_county, fraction = 0.5,
+                              repeats = 10, seed = 2026)
+half_cv <- assess_prediction(liberia_models, half_sets,
+                             refit = TRUE, pool = TRUE,
+                             seed = 2026, messages = FALSE)
+saveRDS(list(whole = county_cv, half = half_cv),
+        "data/liberia_cv_counties.rds")
 
 ## ------------------------------------------------------------
 message("Done. All files written to ./data:")

@@ -20,15 +20,14 @@ editor:
 | `plot_prediction()` | *RiskMap* | Mapping predictive summaries at locations, across areas or both |
 | `assess_extrapolation()` | *RiskMap* | Locating predictions that extrapolate in space or in the covariates |
 | `plot_extrapolation()` | *RiskMap* | Mapping where predictions extrapolate |
+| `to_table()` | *RiskMap* | Formatting predictions for areas and the scores of a cross-validation as a table |
 | `create_convex_hull()` | *RiskMap* | Creating a study area from the convex hull of the sampled locations |
 | `assess_fit()` | *RiskMap* | Checking whether a model could have produced features of the observed data |
-| `plot_predictive_check()` | *RiskMap* | Drawing the features of the observed data against those of simulated datasets |
+| `plot_simulation_check()` | *RiskMap* | Drawing the features of the observed data against those of simulated datasets |
 | `create_test_sets()` | *RiskMap* | Splitting the data into training and test sets for cross-validation |
 | `plot_test_sets()` | *RiskMap* | Mapping test sets and drawing their distances from the training data |
 | `assess_prediction()` | *RiskMap* | Assessing the predictive performance of geostatistical models using cross-validation |
 | `plot_cross_validation()` | *RiskMap* | Drawing the calibration curves and scores of a cross-validation |
-| `simulate_surface()` | *RiskMap* | Simulating surfaces and data from geostatistical models |
-| `assess_simulation()` | *RiskMap* | Assessing the predictive performance of geostatistical models using simulations |
 
 Geostatistics was originally developed and applied as a predictive tool for improving mining operations and planning.
 In the seminal paper on model-based geostatistics (MBG) [@diggle1998], the authors begin with the following statement.
@@ -112,10 +111,11 @@ library(dplyr)
 library(ggplot2)
 library(patchwork)
 library(lme4)
+library(rnaturalearth)
 library(RiskMap)
 ```
 
-We then refit the model of @sec-liberia-estim1, which uses log elevation and a spatial Gaussian process, with no nugget.
+We then refit the model of @sec-liberia-estim1, which uses the log of the distance to the coast, given in the column `coast_km` of `liberia`, and a spatial Gaussian process, with no nugget.
 
 ```{r}
 #| label: refit-liberia-model
@@ -123,7 +123,7 @@ We then refit the model of @sec-liberia-estim1, which uses log elevation and a s
 # Refit the river blindness model from Chapter 3
 data(liberia)
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
-fit_liberia <- glgpm(npos ~ log(elevation) + gp(),
+fit_liberia <- glgpm(npos ~ log(coast_km) + gp(),
                      denominator = ntest, data = liberia,
                      distance_crs = 32629,
                      seed = 2026,
@@ -131,11 +131,11 @@ fit_liberia <- glgpm(npos ~ log(elevation) + gp(),
                      family = "binomial")
 ```
 
-Next, we prepare the study boundary, a regular prediction grid and elevation values at the grid locations.
+Next, we prepare the study boundary, a regular prediction grid and the distance to the coast at the grid locations.
 The `newdata` argument of `predict()` takes these locations and covariates together in one spatial object, so their rows remain aligned.
 We add the covariates as new columns of the grid created by `create_grid()`, which keeps the record of its cells and study boundary that later calculations and maps use.
-For elevation we use the SRTM raster prepared in Chapter 2 (@fig-rgee-elevation), which is also the source of the elevations recorded for the surveyed villages.
-Predicting with a covariate from a different source than the one used to fit the model would introduce an avoidable inconsistency.
+We compute the distance to the coast at the grid locations as in @sec-coast-distance, from the same coastline as the distances of the villages.
+Predicting with a covariate computed differently from the one used to fit the model would introduce an avoidable inconsistency.
 
 ```{r}
 #| label: load-chapter-4-results
@@ -175,9 +175,9 @@ liberia_loo_refit <- liberia_cv_refit$refit
 noise_differences <- readRDS("data/liberia_cv_noise.rds")
 fit_without_low <- readRDS("data/liberia_fit_without_low.rds")
 prediction_without_low <- readRDS("data/liberia_prediction_without_low.rds")
-true_model <- readRDS("data/fit_sp_lib.rds")
-res_sim_grid <- readRDS("data/sim_grid_mse.rds")
-res_sim_area <- readRDS("data/sim_area_cl.rds")
+liberia_cv_counties <- readRDS("data/liberia_cv_counties.rds")
+county_cv <- liberia_cv_counties$whole
+half_cv <- liberia_cv_counties$half
 ```
 
 ```{r}
@@ -192,14 +192,17 @@ liberia_adm0 <- gb_get_adm0("Liberia") |>
 liberia_grid <- create_grid(liberia_adm0, spacing = 5,
                             distance_units = "km", keep = "overlap")
 
-# Import the SRTM elevation raster and mask non-positive values
-liberia_elev <- rast("data/lbr_elevation_srtm.tif")
-liberia_elev[liberia_elev <= 0] <- NA
+# Download the coastline of the world from Natural Earth
+coastline <- ne_download(scale = 10, type = "coastline",
+                         category = "physical",
+                         returnclass = "sf")
 
-# Extract elevation at the grid locations, in the raster's CRS
-extraction_points <- st_transform(liberia_grid, crs(liberia_elev))
-liberia_grid$elevation <- extract(liberia_elev, extraction_points,
-                                  search_radius = 5000)[[2]]
+# Distance in km to the coast, in longitude and latitude
+grid_lonlat <- st_transform(liberia_grid, crs = 4326)
+nearest <- st_nearest_feature(grid_lonlat, coastline)
+liberia_grid$coast_km <- as.numeric(st_distance(grid_lonlat,
+                                                coastline[nearest, ],
+                                                by_element = TRUE)) / 1000
 ```
 
 The prediction locations are spaced 5 km apart.
@@ -207,11 +210,8 @@ A finer grid gives a finer representation of the surface, at greater computation
 It does not add information to the survey data.
 With `keep = "overlap"`, the grid also includes cells along the coast and the borders whose centres lie just outside the country.
 They matter when we add up population later in the chapter, and maps clip them to the boundary.
-The elevation raster has no values outside Liberia, so for these cells `search_radius = 5000` takes the elevation of the nearest land cell within one grid spacing.
-We first set the few shoreline cells recorded at 0 m or below to missing, because the model uses the logarithm of elevation.
-In Chapter 2 we cautioned against borrowing a value across a coastline for a survey location.
-Here the value describes the part of a prediction cell that lies on land, which is the part these cells contribute to the population totals.
-The elevation raster and extraction points must use the same coordinate reference system.
+For a cell whose centre lies in the sea, `st_distance()` gives the distance from the centre to the shore, as for a point equally far inland.
+Its land part lies within a few kilometres of the shore, which is the part these cells contribute to the population totals.
 
 We use marginal prediction because our immediate goal is to summarise prevalence separately at each grid location.
 The following call also retains the spatial draws so that we can inspect a predictive distribution.
@@ -325,9 +325,9 @@ The fixed covariate contribution and spatial effect can also be examined separat
 
 For the Liberia model of @sec-pred-samples, the prevalence target is
 $$
-T(x)=\operatorname{logit}^{-1}\{\beta_0+\beta_1\log e(x)+S(x)\},
+T(x)=\operatorname{logit}^{-1}\{\beta_0+\beta_1\log d(x)+S(x)\},
 $$ {#eq-rb-prev-target}
-where $e(x)$ is elevation in metres.
+where $d(x)$ is the distance in kilometres from $x$ to the coast.
 The binomial inverse link is already part of `fit_liberia`, so the earlier `predict()` call has calculated the prevalence summaries without requiring us to supply the logistic transformation again.
 The requested summaries have the following interpretation.
 
@@ -344,7 +344,7 @@ The result is built with the ggplot2 and patchwork packages, so we can add layer
 ```{r}
 #| label: fig-lb-maps
 #| fig-width: 6
-#| fig-asp: 1.2
+#| fig-asp: 1.05
 #| out-width: "100%"
 #| fig-cap: "Predicted nodule prevalence in Liberia, conditional on the estimated model parameters, with the surveyed villages. The maps show the predictive mean (top left), the width of the 95% prediction interval (top right), the coefficient of variation (bottom left) and the probability that prevalence exceeds 20% (bottom right)."
 plot_prediction(liberia_prediction,
@@ -375,7 +375,7 @@ At the tenth of grid locations with the largest coefficient of variation, the me
 The exceedance map answers a different question from the mean map.
 It shows how strongly the fitted model and data support prevalence above 20% at each location, rather than simply whether the predicted mean exceeds 20%.
 
-The prediction combines the fixed effects, $\beta_0 + \beta_1 \log e(x)$, and the spatial effect, $S(x)$, on the log-odds scale.
+The prediction combines the fixed effects, $\beta_0 + \beta_1 \log d(x)$, and the spatial effect, $S(x)$, on the log-odds scale.
 Mapping them side by side shows how much of the geographical variation each explains.
 We centre the fixed effects on their average across the grid, because the intercept only shifts the whole surface, and the spatial effect already has mean zero.
 With a common colour scale, the two maps then compare variation with variation.
@@ -385,7 +385,7 @@ With a common colour scale, the two maps then compare variation with variation.
 #| fig-width: 4.65
 #| fig-asp: 0.6
 #| out-width: "100%"
-#| fig-cap: "Components of the predicted log-odds of nodule prevalence in Liberia, on a common colour scale, with the fixed effects of log elevation, centred on their average (left), and the predictive mean of the spatial effect (right)."
+#| fig-cap: "Components of the predicted log-odds of nodule prevalence in Liberia, on a common colour scale, with the fixed effects of the log distance to the coast, centred on their average (left), and the predictive mean of the spatial effect (right)."
 # Centre the fixed effects on their average across the grid
 components <- liberia_prediction
 components$predictions$fixed <- components$predictions$fixed -
@@ -399,10 +399,9 @@ plot_prediction(components, quantity = c("fixed", "spatial"),
                 limits = component_limits)
 ```
 
-In @fig-lb-components, elevation produces a broad gradient from the coast inland.
-Elevation, taken at the centre of each 5 km cell, can change sharply between neighbouring cells, so the single cells that stand out in the predicted maps are mostly hills or low ground.
-The spatial effect is smoother and adds clusters of higher and lower prevalence than elevation alone would predict.
-Where the spatial effect is close to zero, either the data agree with the elevation trend or there are too few data nearby to suggest otherwise.
+In @fig-lb-components, the distance to the coast produces a gradient from the coast inland, steepest close to the sea because the model uses its logarithm.
+The spatial effect adds clusters of higher and lower prevalence than the distance to the coast alone would predict.
+Where the spatial effect is close to zero, either the data agree with the trend in the distance to the coast or there are too few data nearby to suggest otherwise.
 
 ::: callout-note
 ## How many predictive draws are enough?
@@ -442,7 +441,7 @@ The data then say less about $S(x)$ than they say at almost any sampled location
 The second kind concerns the covariates.
 Where a covariate lies outside the range observed in the data, predictions rely on extending the fitted relationship beyond the conditions from which it was estimated.
 The check should be made on the scale used by the model.
-The Liberia model uses the logarithm of elevation, so a few metres below the lowest surveyed village is a large step on the model's scale.
+The Liberia model uses the logarithm of the distance to the coast, so a few hundred metres closer to the sea than the nearest village is a large step on the model's scale.
 A combination of covariates can also be unusual even when each covariate is within its range, which the leverage of the location in the fixed-effects regression detects.
 Plug-in prediction intervals do not widen in either case, because they treat the regression coefficients as known.
 
@@ -474,8 +473,8 @@ plot_extrapolation(liberia_extrapolation,
 #| include: false
 covariate_cells <- liberia_extrapolation$covariates_outside > 0
 low_cells <- covariate_cells &
-  log(liberia_grid$elevation) < attr(liberia_extrapolation,
-                                     "covariate_ranges")[1, 1]
+  log(liberia_grid$coast_km) < attr(liberia_extrapolation,
+                                    "covariate_ranges")[1, 1]
 spatial_unexplained <- liberia_extrapolation$spatial_unexplained
 spatial_cells <- liberia_extrapolation$extrapolation %in%
   c("Spatial", "Spatial and covariate")
@@ -492,9 +491,9 @@ In @fig-lb-extrapolation, the share of the spatial variance left unexplained ran
 Even at the surveyed villages themselves the data leave a median of `r round(100 * median(village_extrapolation$spatial_unexplained))`%, because the results of about `r round(mean(liberia$ntest))` people tested in each village determine its spatial effect only in part.
 The share is highest in the gaps between clusters of villages and along parts of the border.
 The threshold is `r round(100 * attr(liberia_extrapolation, "spatial_threshold"), 1)`%, and the `r sum(spatial_cells)` grid locations above it (`r round(100 * mean(spatial_cells), 1)`% of the grid) lie `r flagged_distance[1]` to `r flagged_distance[2]` km from the nearest village, whereas half of the grid lies within `r round(median(village_distance))` km of one.
-Elevation lies outside its observed range at `r sum(covariate_cells)` locations, `r sum(low_cells)` of them below the lowest surveyed village along the coast and the remaining `r sum(covariate_cells) - sum(low_cells)` above the highest, in the northern highlands.
+The distance to the coast lies outside its observed range at `r sum(covariate_cells)` locations, `r sum(low_cells)` of them along the coast, closer to the sea than any surveyed village, and the remaining `r sum(covariate_cells) - sum(low_cells)` further inland than the most inland village, in the north-east.
 Predictions in these areas should be reported with this caveat or supported with additional data.
-That means further surveys where the data are sparse, and caution about the form of the elevation effect where the covariate is extrapolated.
+That means further surveys where the data are sparse, and caution about the form of the effect of the distance to the coast where it is extrapolated.
 
 ### Accounting for uncertainty in the model parameters {#sec-pred-parameter-uncertainty}
 
@@ -513,7 +512,8 @@ The sampling-distribution perspective connects to the confidence intervals and p
 
 We compare both approaches on the same Liberia grid, using the same fitted model, seed and total number of predictive draws.
 We request 95% prediction intervals as well as their widths.
-The second call uses 50 parameter draws.
+Because we compare the widths location by location, both calls use 20,000 predictive draws, ten times the 2,000 stored in `fit_liberia`, and the second call spreads them over 200 parameter draws.
+With 2,000 draws, the width at a location changes by 0.3 to 0.5 percentage points from one seed to another, which would hide much of the difference between the two predictions.
 These Monte Carlo budgets control numerical precision and should be checked for stability in a substantive analysis.
 
 ```{r}
@@ -521,76 +521,93 @@ These Monte Carlo budgets control numerical precision and should be checked for 
 #| eval: false
 prediction_summaries <- c("mean", "lower", "upper", "interval_width")
 
+# 20,000 predictive draws, for a precise width at each location
+more_draws <- set_control_mcmc(n_draws = 20000)
+
 # Predict with the parameters fixed at their estimates
 liberia_fixed <- predict(fit_liberia,
                          newdata = liberia_grid,
                          joint = FALSE,
                          summaries = prediction_summaries,
                          level = 0.95,
+                         control_mcmc = more_draws,
                          seed = 2026,
                          messages = FALSE)
 
-# Predict again, propagating uncertainty from 50 parameter draws
+# Predict again, propagating uncertainty from 200 parameter draws
 liberia_uncertain <- predict(fit_liberia,
                              newdata = liberia_grid,
                              joint = FALSE,
                              summaries = prediction_summaries,
                              level = 0.95,
                              parameter_uncertainty = TRUE,
-                             parameter_draws = 50,
+                             parameter_draws = 200,
+                             control_mcmc = more_draws,
                              seed = 2026,
                              messages = FALSE)
 ```
 
-We compare the two predictions location by location, marking the locations below the lowest surveyed village, where the elevation effect is extrapolated (@sec-extrapolation).
+We compare the two predictions location by location, through the percentage by which propagating parameter uncertainty widens the interval at each grid location, and plot it against the distance to the coast, the covariate of the model.
 
 ```{r}
 #| label: fig-liberia-parameter-uncertainty
-#| fig-width: 4.5
-#| fig-asp: 0.9
-#| out-width: "70%"
-#| fig-cap: "Width of the 95% prediction interval for nodule prevalence at each Liberia grid location, with the parameters fixed at their estimates and with parameter uncertainty propagated. The dashed line marks equal widths."
-# Interval widths in percentage points, one row per grid location
-widths <- data.frame(
-  fixed = 100 * liberia_fixed$predictions$response_interval_width,
-  propagated = 100 *
-    liberia_uncertain$predictions$response_interval_width,
-  elevation = ifelse(liberia_grid$elevation < min(liberia$elevation),
-                     "Below the lowest village", "Other locations")
-)
+#| fig-width: 5.5
+#| fig-asp: 0.75
+#| out-width: "80%"
+#| fig-cap: "Increase in the width of the 95% prediction interval for nodule prevalence when parameter uncertainty is propagated, at each Liberia grid location, against its distance to the coast on a logarithmic scale. The shaded band is the range of the distances of the surveyed villages, which are marked at the bottom, and the dotted line is the distance of the typical village."
+# Distance to the coast of the typical village, on the log scale
+typical_km <- exp(mean(log(liberia$coast_km)))
 
-ggplot(arrange(widths, desc(elevation)),
-       aes(x = fixed, y = propagated, colour = elevation)) +
-  geom_point(size = 0.7, alpha = 0.6) +
-  geom_abline(linetype = "dashed") +
-  scale_colour_manual(values = c("#C05A1E", "grey65")) +
-  coord_equal() +
-  labs(x = "Fixed parameters (pp)", y = "Propagated uncertainty (pp)",
-       colour = NULL) +
-  theme_minimal() +
-  theme(legend.position = "top")
+# Percentage increase in the interval width at each grid location
+width_ratio <- liberia_uncertain$predictions$response_interval_width /
+  liberia_fixed$predictions$response_interval_width
+widths <- data.frame(coast_km = liberia_grid$coast_km,
+                     increase = 100 * (width_ratio - 1))
+
+km_breaks <- c(0.03, 0.1, 0.3, 1, 3, 10, 30, 100, 300)
+ggplot(widths, aes(x = coast_km, y = increase)) +
+  annotate("rect", xmin = min(liberia$coast_km),
+           xmax = max(liberia$coast_km),
+           ymin = -Inf, ymax = Inf, fill = "grey93") +
+  geom_point(size = 0.6, colour = "#C05A1E", alpha = 0.4) +
+  geom_rug(data = liberia, aes(x = coast_km), sides = "b",
+           colour = "grey30", inherit.aes = FALSE) +
+  geom_vline(xintercept = typical_km, linetype = "dotted") +
+  scale_x_log10(breaks = km_breaks, labels = km_breaks) +
+  labs(x = "Distance to the coast (km)",
+       y = "Increase in interval width (%)") +
+  theme_minimal()
 ```
 
 ```{r}
 #| label: parameter-uncertainty-summary
 #| include: false
-width_ratio <- liberia_uncertain$predictions$response_interval_width /
-  liberia_fixed$predictions$response_interval_width
 mean_change <- 100 * (liberia_uncertain$predictions$response_mean -
                         liberia_fixed$predictions$response_mean)
-below_villages <- liberia_grid$elevation < min(liberia$elevation)
+below_villages <- liberia_grid$coast_km < min(liberia$coast_km)
 percent_change <- function(ratio) round(100 * (median(ratio) - 1))
+
+# Locations within a factor of 1.5 of the typical distance
+departure <- abs(log(liberia_grid$coast_km / typical_km))
+near_typical <- departure < log(1.5)
+
+# Standard deviation of the fixed effects on the logit scale, where it
+# is smallest
+beta_cov <- vcov(fit_liberia)[1:2, 1:2]
+fixed_sd_min <- sqrt(beta_cov[1, 1] -
+                       beta_cov[1, 2]^2 / beta_cov[2, 2])
 ```
 
-Propagating parameter uncertainty widens the interval at `r round(100 * mean(width_ratio > 1))`% of the locations, and the median width increases by `r percent_change(width_ratio)`%.
-The increase is larger at the `r sum(below_villages)` locations below the lowest surveyed village, at `r round(min(liberia$elevation))` m, where the intervals are typically `r percent_change(width_ratio[below_villages])`% wider, against `r percent_change(width_ratio[!below_villages])`% at the other locations (@fig-liberia-parameter-uncertainty).
-There, log elevation is furthest from that of the typical surveyed village, about `r round(exp(mean(log(liberia$elevation))))` m, so uncertainty about the intercept and the elevation coefficient matters most.
+Propagating parameter uncertainty widens the interval at `r if (all(width_ratio > 1)) "every location" else paste0(round(100 * mean(width_ratio > 1)), "% of the locations")`, and the median width increases by `r percent_change(width_ratio)`%.
+@fig-liberia-parameter-uncertainty shows that the increase depends on the distance to the coast.
+Within a factor of 1.5 of the distance of the typical surveyed village, about `r round(typical_km)` km from the sea, the intervals are a median of `r percent_change(width_ratio[near_typical])`% wider.
+There the overall level of prevalence is uncertain, because 90 villages whose prevalences are spatially correlated say less about it than 90 independent villages would, and the fixed effects have a standard deviation of at least `r round(fixed_sd_min, 2)` on the logit scale.
+Closer to the sea, the log distance departs further from that of the typical village, uncertainty about the coefficient of the distance matters more, and the increase grows.
+It is largest at the `r sum(below_villages)` locations closer to the sea than the nearest surveyed village, `r round(1000 * min(liberia$coast_km))` m from it, where the intervals are typically `r percent_change(width_ratio[below_villages])`% wider, against `r percent_change(width_ratio[!below_villages])`% at the other locations.
 Plug-in prediction treats both coefficients as known, so its intervals miss this source of uncertainty.
-Propagating it partly corrects this, although it cannot tell us whether the log-linear form of the elevation effect still holds below the observed range.
+Propagating it partly corrects this, although it cannot tell us whether the log-linear form of the effect still holds closer to the sea than the data.
 The mean prevalence changes by less than `r round(quantile(abs(mean_change), 0.9), 1)` percentage points at 90% of the locations.
 The mean changes because the inverse link is nonlinear and the predictions now average over different parameter values.
-Some intervals become narrower.
-Part of this is Monte Carlo error from a finite number of draws, and part reflects that we are comparing a distribution calculated at one set of estimates with a mixture of distributions over different parameter values.
 
 This choice is separate from marginal versus joint prediction.
 Marginal prediction remains sufficient for the location-specific comparison here.
@@ -823,7 +840,7 @@ A programme deciding where to deliver mass drug administration needs three thing
 The surveys examined adults aged 20 and over, so the prevalence we predict is the prevalence of nodules among adults, and population weights should count adults.
 We use WorldPop estimates of the number of people aged 20 and over in 2011, the year of the survey, at about 1 km.
 As in @sec-population-grid, we sum the counts into 5 km cells and use the cell centres as prediction locations, so that each location carries the number of adults it represents.
-This grid replaces the one built from the national boundary in @sec-pred-samples, and we extract elevation at its locations in the same way.
+This grid replaces the one built from the national boundary in @sec-pred-samples, and we compute the distance to the coast at its locations in the same way.
 
 ```{r}
 #| label: prepare-liberia-adult-grid
@@ -846,13 +863,12 @@ county_grid$adults[is.na(county_grid$adults)] <- 0
 # Adults in thousands, so that weighted sums are in thousands
 county_grid$adults <- county_grid$adults / 1000
 
-# Extract elevation at the new locations, as for the national grid
-county_points <- st_transform(county_grid, crs(liberia_elev))
-county_grid$elevation <- extract(liberia_elev, county_points,
-                                 search_radius = 5000)[[2]]
-
-# Drop the few coastal cells beyond the extent of the elevation raster
-county_grid <- county_grid[!is.na(county_grid$elevation), ]
+# Distance in km to the coast, as for the national grid
+county_lonlat <- st_transform(county_grid, crs = 4326)
+nearest <- st_nearest_feature(county_lonlat, coastline)
+county_grid$coast_km <- as.numeric(st_distance(county_lonlat,
+                                               coastline[nearest, ],
+                                               by_element = TRUE)) / 1000
 ```
 
 The first call below predicts the unweighted county means.
@@ -913,7 +929,6 @@ plot_prediction(liberia_county_area, spatial_scale = "both",
 ```
 
 Aggregation hides the variation within counties that the left map shows.
-The single cells that stand out from their neighbours in that map follow elevation, as in @fig-lb-components.
 A county mean close to 20% can combine areas well above and well below that level, which matters when treatment is planned for smaller units.
 
 The areal summaries are returned as a tidy table in `boundary_summary`, with one row per county, aggregation, quantity and summary.
@@ -960,7 +975,7 @@ We map the probabilities next to the classes given by `breaks`, so that readers 
 #| fig-width: 6
 #| fig-asp: 0.6
 #| out-width: "100%"
-#| fig-cap: "Probability that nodule prevalence among the adults of each county exceeds 20% (left), and the same probability in three classes (right), which are likely below (under 20%), uncertain (20% to 80%) and likely above (over 80%)."
+#| fig-cap: "Probability that nodule prevalence among the adults of each county exceeds 20% (left), and the same probability in three classes (right), which are likely below (up to 20%), uncertain (20% to 80%) and likely above (over 80%)."
 # Exceedance probabilities on a continuous scale and in classes
 probabilities <- plot_prediction(liberia_county_adults, aggregate = "mean",
                                  summaries = "exceedance")
@@ -984,7 +999,7 @@ name_list <- function(names) {
         names[length(names)])
 }
 likely_above <- name_list(county_names[county_rows$value > 0.8])
-uncertain <- name_list(county_names[county_rows$value >= 0.2 &
+uncertain <- name_list(county_names[county_rows$value > 0.2 &
                                       county_rows$value <= 0.8])
 ```
 
@@ -993,8 +1008,51 @@ The cut-offs of 20% and 80% are not statistical constants.
 They express how much risk of misclassification a programme accepts.
 Wrongly classifying a county as below the threshold leaves people untreated, whereas wrongly classifying it as above wastes resources, and the cut-offs can be chosen to reflect the relative costs of the two errors.
 Counties in the uncertain class are natural candidates for further surveys.
+
+The exceedance probabilities also tell us how many errors to expect.
+Under the model, a county in the likely above class is below 20% with a probability of one minus its exceedance probability, and a county in the likely below class is above 20% with its exceedance probability.
+Adding these probabilities over the counties of a class gives the expected number of wrongly classified counties in it.
+
+```{r}
+#| label: liberia-expected-errors
+# Probability that the adult prevalence of each county exceeds 20%,
+# with the classes of the map on the right
+county_classes <- liberia_county_adults$boundary_summary |>
+  filter(quantity == "response", aggregate == "mean",
+         summary == "exceedance") |>
+  mutate(class = cut(value, breaks = c(0, 0.2, 0.8, 1),
+                     labels = c("Likely below", "Uncertain",
+                                "Likely above"),
+                     include.lowest = TRUE))
+
+# Probability that a county is on the other side of 20% from its
+# class, added up over the counties of each class
+expected_errors <- county_classes |>
+  filter(class != "Uncertain") |>
+  mutate(error = ifelse(class == "Likely above", 1 - value, value)) |>
+  group_by(class) |>
+  summarise(counties = n(), expected_errors = sum(error))
+expected_errors
+```
+
+```{r}
+#| label: liberia-expected-errors-summary
+#| include: false
+class_value <- function(class_name, column) {
+  expected_errors[[column]][expected_errors$class == class_name]
+}
+# Probability of exceeding 20% of each county, by name
+county_names_all <- liberia_county_adults$boundaries$shapeName
+county_probability <- setNames(county_classes$value,
+                               county_names_all[county_classes$boundary_id])
+```
+
+Of the `r class_value("Likely above", "counties")` counties classified as likely above, we expect `r format(round(class_value("Likely above", "expected_errors"), 2), nsmall = 2)` to be below 20%, and of the `r class_value("Likely below", "counties")` likely below, `r format(round(class_value("Likely below", "expected_errors"), 2), nsmall = 2)` to be above it, so fewer than one wrongly classified county in all.
+These numbers assume that the model is correct and treat its parameters as known (@sec-pred-parameter-uncertainty), and we check the model's predictions for the counties in @sec-cv-areas.
+
 Counties are used here to illustrate the method.
-Treatment decisions for onchocerciasis are usually made for smaller units, such as health districts, and the same code applies to them with their boundaries in place of `liberia_adm1`.
+Under the African Programme for Onchocerciasis Control, the 20% threshold was applied to high-risk areas delineated on maps of the REMO surveys rather than to administrative units [@noma2014].
+The same code applies to other units, such as these areas, with their boundaries in place of `liberia_adm1`.
 
 ### Example: *Anopheles gambiae* mosquitoes in Cameroon {#sec-anopheles-pred}
 
@@ -1178,26 +1236,24 @@ The gap between `r format(round(mean_without, 1), nsmall = 1)` and the other two
 If that variation reflects real differences in mosquito abundance between places, it belongs in the target.
 If it reflects how the mosquitoes were collected at each location, it does not.
 
-## Assessing a model and its predictions with the observed data {#sec-compare-pp}
+## Assessing a model and its predictions {#sec-compare-pp}
 
 The maps and county summaries of the previous sections are only as good as the model behind them.
-@fig-validation-frame summarises three ways to check a model and its predictions.
-Each answers a different question by comparing what we obtain from the model with something that we know.
-A *predictive check* asks whether the model could have produced the data.
-It simulates datasets from the fitted model and compares them with the data that we observed.
-*Cross-validation* asks how well the model predicts new observations.
-It leaves some of the data out, predicts them from the rest, and compares the predictions with the observations that were left out.
-A *simulation study* asks how well the model predicts the targets themselves.
-It simulates surfaces and data from a model that plays the role of the truth, predicts the targets from the simulated data, and compares the predictions with the true targets, which we know because we generated them.
-Cross-validation and simulation studies also depend on the *prediction task*, that is, what we want to predict and where.
-The prediction locations decide which data cross-validation leaves out, and the targets and locations decide what a simulation study generates and predicts.
-This section covers the first two methods, which use the observed data, and @sec-sim-pp turns to the third.
+@fig-validation-frame summarises two ways to check a model and its predictions with the observed data.
+Each answers a different question.
+A *simulation check* asks whether the model could have produced the data.
+It simulates datasets from the fitted model and compares them with the data that we observed, so it checks the model.
+*Cross-validation* asks how well the model predicts data that it has not seen.
+It leaves some of the data out, predicts them from the rest, and compares the predictions with the observations that were left out, so it checks the predictions.
+Cross-validation also depends on the *prediction task*, that is, what we want to predict and where, because the prediction locations decide which data it should leave out.
+Both methods can look at single locations or at areas.
+We introduce them with the villages and then turn to the counties (@sec-cv-areas).
 
 ```{r}
 #| label: fig-validation-frame
 #| echo: false
 #| out-width: "100%"
-#| fig-cap: "Three ways to check a geostatistical model and its predictions, with the RiskMap functions for each. The predictive check and cross-validation, the subject of this section, compare what we obtain with the observed data. A simulation study (@sec-sim-pp) compares it with a truth that we generated. Cross-validation and the simulation study also depend on the prediction task."
+#| fig-cap: "Two ways to check a geostatistical model and its predictions with the observed data, with the RiskMap functions for each. A simulation check compares datasets simulated from the fitted model with the data, and so checks the model. Cross-validation compares predictions of observations that were left out with those observations, and so checks the predictions, for locations or for areas. Cross-validation also depends on the prediction task."
 knitr::include_graphics(if (knitr::is_latex_output()) {
   "figures/validation-frame.pdf"
 } else {
@@ -1205,34 +1261,37 @@ knitr::include_graphics(if (knitr::is_latex_output()) {
 })
 ```
 
-### Checking whether the model reproduces the data {#sec-predictive-check}
+### Checking whether the model reproduces the data {#sec-simulation-check}
 
 Before asking how well a model predicts, we can ask whether it could have produced the data.
-We simulate many datasets from the fitted model, at the surveyed villages and with the numbers of people tested in the survey, and compare features of the simulated datasets with the same features of the observed one.
-This is the idea of posterior predictive checks in Bayesian analysis [@gelman1996posterior], with the parameters fixed at their maximum likelihood estimates because our models are not Bayesian.
-Each simulated dataset comes from a new surface $S(x)$, so the model must reproduce a feature through its structure, and not because the surface has adapted to the observed data.
-@fig-predictive-check shows the steps.
+We simulate many datasets from the fitted model, each with new outcomes at the sampled locations and everything else as in the data, and compare features of the simulated datasets with the same features of the observed one.
+We call this a *simulation check*.
+It is a form of goodness-of-fit check, because it asks whether the data are consistent with the fitted model.
+It is close to the posterior predictive checks of Bayesian analysis [@gelman1996posterior], with two differences.
+The parameters are fixed at their maximum likelihood estimates, rather than drawn from their posterior distribution, because our models are not Bayesian.
+Each simulated dataset also comes from a new surface $S(x)$, drawn from the model rather than from its predictive distribution given the data, so the model must reproduce a feature through its structure, and not because the surface has adapted to the observed data.
+@fig-simulation-check shows the steps.
 The percentage of simulated datasets with a value at or above the observed one tells us where the observed value lies among the simulated ones.
 A value near 50% is not a target, and the observed value is unusual for the model when it lies outside the interval that contains the central 95% of the simulated values.
 
 ```{r}
-#| label: fig-predictive-check
+#| label: fig-simulation-check
 #| echo: false
 #| out-width: "100%"
-#| fig-cap: "How a predictive check works, with constructed data and the standard deviation of prevalence between locations as the feature. The datasets are simulated at the locations of the observed data. The histogram shows the feature of the 1,000 simulated datasets and the vertical line the observed value, with the simulated values at or above it in the darker colour. The bottom row shows three values of the percentage at or above."
+#| fig-cap: "How a simulation check works, with constructed data and the standard deviation of prevalence between locations as the feature. The datasets are simulated at the locations of the observed data. The histogram shows the feature of the 1,000 simulated datasets and the vertical line the observed value, with the simulated values at or above it in the darker colour. The bottom row shows three values of the percentage at or above."
 knitr::include_graphics(if (knitr::is_latex_output()) {
-  "figures/predictive-check.pdf"
+  "figures/simulation-check.pdf"
 } else {
-  "figures/predictive-check.png"
+  "figures/simulation-check.png"
 })
 ```
 
 We apply the check to three models for river blindness in Liberia, which we compare throughout this section.
-They share the binomial distribution and the spatial Gaussian process $S(x)$ of @eq-liberia-geostat-bin-elev, and differ in how prevalence depends on elevation, $e(x)$ in metres.
+They share the binomial distribution and the spatial Gaussian process $S(x)$ of @eq-liberia-geostat-bin-coast, and differ in how prevalence depends on the distance to the coast, $d(x)$ in kilometres.
 
 - $M_0$ has an intercept and no covariate.
-- $M_1$ has the logarithm of elevation. It is the model of the previous sections, `fit_liberia`.
-- $M_2$ has a linear spline of elevation with a change of slope at 150 metres (@eq-lspline-elev-glm).
+- $M_1$ has the logarithm of the distance to the coast. It is the model of the previous sections, `fit_liberia`.
+- $M_2$ has a linear spline of the distance to the coast with a change of slope at 40 km (@eq-lspline-coast-glm).
 
 Chapter 3 left open whether $M_1$ or $M_2$ predicts better (@sec-agg-count-exp).
 
@@ -1245,8 +1304,8 @@ fit_m0 <- glgpm(npos ~ gp(),
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
 
-# Linear spline of elevation with a change of slope at 150 metres
-fit_m2 <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + gp(),
+# Linear spline of the distance to the coast, change of slope at 40 km
+fit_m2 <- glgpm(npos ~ coast_km + pmax(coast_km - 40, 0) + gp(),
                 denominator = ntest, data = liberia,
                 distance_crs = 32629, seed = 2026,
                 family = "binomial", messages = FALSE)
@@ -1257,18 +1316,22 @@ fit_m2 <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + gp(),
 liberia_models <- list(M0 = fit_m0, M1 = fit_liberia, M2 = fit_m2)
 ```
 
-Which features should we compare?
-Each feature asks the model one question, and the check answers only that question.
-The correlation between the empirical logit of prevalence and log elevation asks whether the model reproduces how strongly the two are linearly related.
-The standard deviation of prevalence asks whether the model makes the villages as different from each other as they are.
-A model with log elevation and $S(x)$ is likely to reproduce both, because the coefficient of log elevation is estimated from that relationship in the data, and the variance of $S(x)$ from how much the villages differ.
-Features like these are most useful to show that a model leaves something out.
+We must first choose which features to compare.
+Each feature tells us about only one aspect of the model, so the choice depends on what we want to find out.
+To show how the check works, we consider two simple features, the correlation between the empirical logit of prevalence and the log distance to the coast, and the standard deviation of prevalence.
+The first tells us whether the model reproduces the strength of that relationship, and the second whether it makes the villages as different from each other as they are.
+Simple features are most useful to reveal that a model leaves something out, and the correlation is a clear example.
+If prevalence is related to the distance to the coast and a model leaves it out, few of the datasets simulated from it will have a correlation as strong as the observed one.
+A model with the log distance and $S(x)$ is instead likely to reproduce both features, because the coefficient of the log distance is estimated from that relationship in the data, and the variance of $S(x)$ from how much the villages differ.
 More revealing are features that no single parameter controls, such as the distribution of prevalence across the villages and the variogram of the residuals, which shows the spatial correlation that the covariates leave.
+Ideally, the distribution of a feature would not depend on the parameters at all, so that the estimates cannot adapt to it.
+Such a feature is called *ancillary* [@gelman2026bayesian].
+Ancillary features are hard to find for models with several parameters, which is also why this type of check needs to be complemented by checking the predictions with cross-validation, as we do from @sec-split-data.
 Features that matter for how the predictions will be used, such as the percentage of villages above a threshold for treatment, can be added to these.
+Together, the features should make a *severe test* [@mayo2018statistical], one that is likely to fail if the model would give misleading answers to the questions we care about.
 
-We start with the correlation and the standard deviation.
 The `assess_fit()` function simulates 1,000 datasets from each model and compares them with the observed one.
-Its `statistics` argument takes a function that calculates the features of a dataset, and the names of the numbers that this function returns become the titles of the panels.
+Its `statistics` argument takes a function that calculates the features of a dataset, here the correlation and the standard deviation, and the names of the numbers that this function returns become the titles of the panels.
 We pass this function in a list with `"distribution"` and `"variogram"`, which add the distribution of prevalence and the variogram of the residuals.
 
 ```{r}
@@ -1276,8 +1339,8 @@ We pass this function in a list with `"distribution"` and `"variogram"`, which a
 # Features of one dataset, observed or simulated
 describe_villages <- function(data) {
   prevalence <- data$npos / data$ntest
-  c("Correlation with log elevation" =
-      cor(elogit(data$npos, data$ntest), log(data$elevation)),
+  c("Correlation with log distance" =
+      cor(elogit(data$npos, data$ntest), log(data$coast_km)),
     "SD of prevalence (pp)" = 100 * sd(prevalence))
 }
 
@@ -1291,16 +1354,16 @@ summary(liberia_check)
 ```
 
 ```{r}
-#| label: fig-liberia-predictive-check
+#| label: fig-liberia-simulation-check
 #| fig-width: 6.5
 #| fig-asp: 0.75
 #| out-width: "100%"
-#| fig-cap: "Predictive check of three models for river blindness in Liberia. The histograms show a feature of 1,000 datasets simulated from each model, with the values at or above the observed one in the darker colour, and the vertical lines show the same feature of the observed data."
-plot_predictive_check(liberia_check, type = "statistic")
+#| fig-cap: "Simulation check of three models for river blindness in Liberia. The histograms show a feature of 1,000 datasets simulated from each model, with the values at or above the observed one in the darker colour, and the vertical lines show the same feature of the observed data."
+plot_simulation_check(liberia_check, type = "statistic")
 ```
 
 ```{r}
-#| label: liberia-predictive-check-summary
+#| label: liberia-simulation-check-summary
 #| include: false
 check_summary <- summary(liberia_check)
 
@@ -1313,51 +1376,54 @@ check_row <- function(model_name, feature) {
 reached <- function(model_name, feature) {
   round(100 * check_row(model_name, feature)$at_or_above, 1)
 }
-correlation <- "Correlation with log elevation"
+correlation <- "Correlation with log distance"
 spread <- "SD of prevalence (pp)"
 ```
 
-In @fig-liberia-predictive-check, only `r reached("M0", correlation)`% of the datasets simulated from $M_0$ have a correlation with log elevation as large as the observed one, `r format(round(check_row("M0", correlation)$observed, 2), nsmall = 2)`, because its surface does not depend on elevation.
+In @fig-liberia-simulation-check, only `r reached("M0", correlation)`% of the datasets simulated from $M_0$ have a correlation with the log distance as large as the observed one, `r format(round(check_row("M0", correlation)$observed, 2), nsmall = 2)`, because its surface does not depend on the distance to the coast.
 The check shows that $M_0$ leaves out a relationship that the data contain.
 $M_1$ and $M_2$ reproduce the correlation, although they give the relationship different shapes.
-$M_1$ makes the logit of prevalence linear in log elevation, and $M_2$ makes it linear in elevation with a change of slope at 150 metres.
+$M_1$ makes the logit of prevalence linear in the log distance, and $M_2$ makes it linear in the distance with a change of slope at 40 km.
 A correlation measures only how strong a linear relationship is, and models with different shapes can reproduce it, so this check cannot tell which shape is right.
-For that we would need a feature that describes the shape, such as the slope of the empirical logit on elevation below and above 150 metres.
+For that we would need a feature that describes the shape, such as the slope of the empirical logit on the distance within and beyond 40 km of the sea.
 All three models reproduce the standard deviation.
 For $M_0$ this means little, because 95% of its simulated values lie between `r round(check_row("M0", spread)$lower, 1)` and `r round(check_row("M0", spread)$upper, 1)` percentage points.
-Passing these two checks tells us that $M_1$ and $M_2$ include the relationship with elevation and make the villages about as different as they are, but not that they describe the villages well in other respects.
+Passing these two checks tells us that $M_1$ and $M_2$ include the relationship with the distance to the coast and make the villages about as different as they are, but not that they describe the villages well in other respects.
 
-@fig-liberia-predictive-distribution compares the distribution of prevalence across the villages through its distribution function, the proportion of villages with prevalence at or below each value.
+@fig-liberia-simulated-distribution compares the distribution of prevalence across the villages through its distribution function, the proportion of villages with prevalence at or below each value.
 The band is a 95% joint envelope, which contains the whole curve of a dataset simulated from the model with a probability of 95%.
 
 ```{r}
-#| label: fig-liberia-predictive-distribution
+#| label: fig-liberia-simulated-distribution
 #| fig-width: 6.5
 #| fig-asp: 0.4
 #| out-width: "100%"
 #| fig-cap: "Distribution function of prevalence across the 90 villages, for the observed data (thick line) and for 1,000 datasets simulated from each model (median as the dashed line and 95% joint envelope as the band). Where the observed curve is outside the envelope, it is in orange."
-plot_predictive_check(liberia_check, type = "distribution")
+plot_simulation_check(liberia_check, type = "distribution")
 ```
 
 ```{r}
 #| label: liberia-distribution-summary
 #| include: false
-# Prevalences (%) at which the observed curve of M1 is outside its
-# envelope, below and above 10%
+# Prevalences (%) at which the observed curve is outside the
+# envelope of a model
 distribution_check <- liberia_check$distribution
-outside_m1 <- 100 * distribution_check$value[
-  distribution_check$model == "M1" & distribution_check$outside
-]
-outside_low <- range(outside_m1[outside_m1 < 10])
-outside_mid <- range(outside_m1[outside_m1 >= 10])
+outside_values <- function(model_name) {
+  100 * distribution_check$value[
+    distribution_check$model == model_name & distribution_check$outside
+  ]
+}
+outside_m1 <- range(outside_values("M1"))
+outside_m2 <- outside_values("M2")
+outside_m2_low <- range(outside_m2[outside_m2 < 10])
 village_prevalence <- liberia$npos / liberia$ntest
 n_low <- sum(village_prevalence < 0.05)
 ```
 
-For $M_0$, whose surface must also describe the trend with elevation, the band is so wide that almost any distribution would lie inside it, and the check has nothing to say.
-For $M_1$ and $M_2$ the band is narrower, and the observed curve leaves it twice.
-It rises too steeply between `r round(outside_low[1])`% and `r round(outside_low[2])`%, because `r n_low` of the 90 villages have prevalence below 5%, more than the models produce.
-It then stays too flat between `r round(outside_mid[1])`% and `r round(outside_mid[2])`%, where the models expect more villages, because the other villages gather more closely around 20%.
+For $M_0$, whose surface must also describe the trend with the distance to the coast, the band is so wide that almost any distribution would lie inside it, and the check has nothing to say.
+For $M_1$ and $M_2$ the band is narrower.
+For $M_1$ the observed curve stays too flat between `r round(outside_m1[1])`% and `r round(outside_m1[2])`%, where the model expects more villages, because the villages gather more closely around 20% than the model produces.
+$M_2$ misses in the same place, more briefly, and its band is also left at about `r round(mean(outside_m2_low))`%, where the observed curve rises too steeply because `r n_low` of the 90 villages have prevalence below 5%.
 @fig-liberia-low-villages shows where the villages with prevalence below 5% are.
 
 ```{r}
@@ -1380,39 +1446,39 @@ ggplot() +
 #| label: liberia-low-villages-summary
 #| include: false
 low <- village_prevalence < 0.05
-elevation_low <- round(median(liberia$elevation[low]))
-elevation_other <- round(median(liberia$elevation[!low]))
+coast_low <- round(median(liberia$coast_km[low]))
+coast_other <- round(median(liberia$coast_km[!low]))
 max_positive <- max(liberia$npos[low])
 tested_low <- range(liberia$ntest[low])
 
-# Share (%) of the squared residuals of the empirical logit on log
-# elevation that comes from these villages
-logit_residuals <- residuals(lm(elogit(npos, ntest) ~ log(elevation),
+# Share (%) of the squared residuals of the empirical logit on the log
+# distance to the coast that comes from these villages
+logit_residuals <- residuals(lm(elogit(npos, ntest) ~ log(coast_km),
                                 data = liberia))
 residual_share <- round(100 * sum(logit_residuals[low]^2) /
                           sum(logit_residuals^2))
 ```
 
-All of them lie on the coastal plain, at a median elevation of `r elevation_low` m against `r elevation_other` m for the other villages, and in each of them at most `r max_positive` of the `r tested_low[1]` to `r tested_low[2]` people tested had nodules.
-On the logit scale of the models they stand apart from the other villages, and they account for `r residual_share`% of the squared residuals of a regression of the empirical logit on log elevation, although they are a tenth of the villages.
-$M_1$ and $M_2$ lower prevalence smoothly with elevation and add a Gaussian $S(x)$ with the same variance everywhere.
-They can produce a few villages with low prevalence, but not a separate group with prevalence close to zero.
-The variance of $S(x)$ is estimated to accommodate these villages as far as possible, so the models also make the other villages somewhat more variable than they are.
+All of them lie within `r ceiling(max(liberia$coast_km[low]))` km of the sea, at a median distance of `r coast_low` km against `r coast_other` km for the other villages, and in each of them at most `r max_positive` of the `r tested_low[1]` to `r tested_low[2]` people tested had nodules.
+The distance to the coast explains part of their low prevalence, but on the logit scale of the models they still stand apart from the other villages.
+They account for `r residual_share`% of the squared residuals of a regression of the empirical logit on the log distance, although they are a tenth of the villages.
+$M_1$ and $M_2$ lower prevalence smoothly towards the coast and add a Gaussian $S(x)$ with the same variance everywhere.
+To reach prevalence close to zero at these villages, the variance of $S(x)$ must be large, so the models also make the other villages more variable than they are, which is the miss that the distribution shows.
 A likely reason for the group is the biology of transmission.
-The blackflies that transmit river blindness breed in fast-flowing rivers, which are rare on the coastal plain, and elevation describes this only roughly.
+The blackflies that transmit river blindness breed in fast-flowing rivers, which are rare on the coastal plain, and the distance to the coast describes this only roughly.
 
 A feature can also be a curve, as the distribution function is.
 As in @sec-empirical-variog-bin, the empirical variogram of the residuals from the covariates shows the spatial correlation that the covariates leave.
 `assess_fit()` regresses the empirical logit of prevalence on the covariates of each model, in the observed data and in each simulated dataset, and computes the variogram of the residuals.
-@fig-liberia-predictive-variogram compares the observed variograms with the simulated ones, with a joint envelope as for the distribution function.
+@fig-liberia-simulated-variogram compares the observed variograms with the simulated ones, with a joint envelope as for the distribution function.
 
 ```{r}
-#| label: fig-liberia-predictive-variogram
+#| label: fig-liberia-simulated-variogram
 #| fig-width: 6.5
 #| fig-asp: 0.4
 #| out-width: "100%"
 #| fig-cap: "Variogram of the residuals from the covariates of each model, for the observed data (points) and for 1,000 datasets simulated from the model (median as the dashed line and 95% joint envelope as the band). Points outside the envelope are in orange."
-plot_predictive_check(liberia_check, type = "variogram")
+plot_simulation_check(liberia_check, type = "variogram")
 ```
 
 ```{r}
@@ -1425,11 +1491,11 @@ variance_ratio <- round(coef(fit_m0)$sigma2 /
                           coef(fit_liberia)$sigma2)
 ```
 
-As with the distribution, $M_0$ seems to pass and $M_1$ and $M_2$ seem to fail.
-The residuals of $M_0$ still contain the trend with elevation, and its $S(x)$, which must reproduce that trend, has a variance `r variance_ratio` times as large as that of $M_1$, so its envelope is very wide.
-For $M_1$ and $M_2$ the observed variogram lies above the median of the simulated variograms at most distances, and outside the envelope in `r classes_outside[["M1"]]` and `r classes_outside[["M2"]]` of the `r sum(variogram_check$model == "M1")` distance classes.
+As with the distribution, $M_0$ passes because its envelope is very wide.
+The residuals of $M_0$ still contain the trend with the distance to the coast, and its $S(x)$, which must reproduce that trend, has a variance `r variance_ratio` times as large as that of $M_1$.
+For $M_1$ and $M_2$ the observed variogram lies above the median of the simulated variograms at most distances, although outside the envelope in only `r classes_outside[["M1"]]` and `r classes_outside[["M2"]]` of the `r sum(variogram_check$model == "M1")` distance classes.
 Each pair of villages contributes half the squared difference of their residuals to the variogram at their distance, so the large residuals of the coastal villages raise it at every distance.
-The two checks point to the same villages.
+The variogram therefore points to the same villages as the distribution, although less clearly.
 
 How should we use a check like this?
 When an observed feature is unusual for the model, we look for the observations that make it so and ask what they have in common, as we did with the coastal villages.
@@ -1441,7 +1507,7 @@ One way to find out is to refit the model without those observations and compare
 #| eval: false
 # Refit M1 without the villages with prevalence below 5%
 other_villages <- liberia[liberia$npos / liberia$ntest >= 0.05, ]
-fit_without_low <- glgpm(npos ~ log(elevation) + gp(),
+fit_without_low <- glgpm(npos ~ log(coast_km) + gp(),
                          denominator = ntest, data = other_villages,
                          distance_crs = 32629, seed = 2026,
                          family = "binomial", messages = FALSE)
@@ -1485,7 +1551,7 @@ uncertain_share <- function(p) {
 }
 ```
 
-Without the coastal villages, the variance of $S(x)$ falls from `r round(coef(fit_liberia)$sigma2, 3)` to `r round(coef(fit_without_low)$sigma2, 3)`, and the coefficient of log elevation from `r round(coef(fit_liberia)$beta[2], 2)` to `r round(coef(fit_without_low)$beta[2], 2)`.
+Without the coastal villages, the variance of $S(x)$ falls from `r round(coef(fit_liberia)$sigma2, 3)` to `r round(coef(fit_without_low)$sigma2, 3)`, and the coefficient of the log distance from `r round(coef(fit_liberia)$beta[2], 2)` to `r round(coef(fit_without_low)$beta[2], 2)`.
 More than 50 km from these villages, the predicted prevalence changes by a median of `r mean_change` percentage points, but its uncertainty changes much more.
 The median width of the 95% prediction intervals falls from `r median_width(with_low)` to `r median_width(without_low)` percentage points.
 The share of these locations where we are uncertain whether prevalence exceeds 20%, with a probability between 0.2 and 0.8, falls from `r uncertain_share(with_low)`% to `r uncertain_share(without_low)`%.
@@ -1501,20 +1567,20 @@ We also looked at several features, so a single unusual result would not be deci
 To assess predictions we split the data into a *training set*, used to fit the model and to predict, and a *test set*, whose observations we compare with the predictions.
 How to split them depends on the prediction task, and we distinguish two.
 The first is to predict in an area with no data, for example to map a country from the surveys of its neighbours.
-The second is to map the outcome within the study area, between the surveyed locations, as we did for Liberia.
+The second is to map the outcome within the study area, between the sampled locations, as we did for Liberia.
 For the first task, the test sets should be whole regions, so that each is predicted from data that lie elsewhere.
 In such regions the predictions rest almost entirely on the covariates, because far from the data $S(x)$ only adds uncertainty (@sec-extrapolation), and what we assess is mainly the predictive power of the covariates.
 For the second task, single locations spread over the study area are a better choice.
 
 The principle behind both is that test locations should be about as far from the training data as the prediction locations are from the data [@mila2022].
 If the test locations are closer, the model looks better than it is for the prediction task.
-If they are further away, as when whole regions are held out but the map fills the gaps between the surveyed locations, it looks worse [@wadoux2021].
+If they are further away, as when whole regions are held out but the map fills the gaps between the sampled locations, it looks worse [@wadoux2021].
 We consider two splits for Liberia.
 In *leave-one-out* cross-validation each village is predicted from all the others.
 In *cluster* cross-validation the villages are grouped into ten spatial clusters with the k-means algorithm, and each cluster is predicted from the other nine.
 The `create_test_sets()` function makes both.
-It also divides the locations at random (`method = "random"`), or draws test sets of locations that are at least `min_dist` apart (`method = "spaced"`).
-That distance separates the test locations from each other and not from the training data.
+It also divides the locations at random (`method = "random"`), or draws test sets of locations that are at least `min_dist` apart (`method = "spaced"`), so that each test set is spread over the study area.
+The distance is between the test locations, which can still be close to the training data.
 
 ```{r}
 #| label: create-liberia-test-sets
@@ -1581,7 +1647,8 @@ liberia_clusters <- assess_prediction(liberia_models, cluster_sets,
                                       messages = FALSE)
 ```
 
-With `refit = TRUE`, each model is fitted again to every training set, and we explain in @sec-cv-refit why this matters when we compare models.
+With `refit = TRUE`, each model is fitted again to every training set.
+This matters when we compare models by their scores, as here, but not when we only check the calibration of one model, as we explain in @sec-cv-refit.
 Each call assesses all the models on the same test sets, and computes the calibration and the two scores that we introduce below.
 
 ### Assessing calibration with the probability integral transform {#sec-anpit}
@@ -1597,7 +1664,6 @@ A more complete check considers every quantile of the predictive distributions a
 If $F_i$ denotes the cumulative distribution function of the predictive distribution of the $i$-th held-out observation $y_i$, its *probability integral transform* (PIT) is $F_i(y_i)$ [@dawid1984].
 For a continuous outcome, when each $F_i$ is the correct distribution, the PIT values follow a uniform distribution between 0 and 1.
 Every observation has its own predictive distribution, with its own mean and spread, and the PIT brings all of them to a common scale.
-
 Departures from a uniform distribution tell us what is wrong with the predictions.
 We illustrate this with simulated Gaussian outcomes, each with its own mean, and four sets of predictive distributions.
 One set is correct, one has too small a variance, one has too large a variance and one has means that are too low.
@@ -1666,11 +1732,10 @@ lambda <- 5
 alpha <- 0.5
 counts <- rnbinom(200, size = 1 / alpha, mu = lambda)
 
-# Average nonrandomized PIT at the values u, with cdf(y) the
-# predictive distribution function
-compute_anpit <- function(u, y, cdf) {
-  lower <- cdf(y - 1)
-  upper <- cdf(y)
+# Average nonrandomized PIT at the values u. For each observation,
+# lower and upper are the probabilities that its predictive
+# distribution gives to a count below it, and to one at or below it
+compute_anpit <- function(u, lower, upper) {
   sapply(u, function(v) {
     mean(pmin(pmax((v - lower) / (upper - lower), 0), 1))
   })
@@ -1680,11 +1745,12 @@ u <- seq(0, 1, length.out = 101)
 negative_binomial_cdf <- function(y) {
   pnbinom(y, size = 1 / alpha, mu = lambda)
 }
-poisson_cdf <- function(y) ppois(y, lambda)
 anpit_data <- data.frame(
   u = rep(u, 2),
-  anpit = c(compute_anpit(u, counts, negative_binomial_cdf),
-            compute_anpit(u, counts, poisson_cdf)),
+  anpit = c(compute_anpit(u, negative_binomial_cdf(counts - 1),
+                          negative_binomial_cdf(counts)),
+            compute_anpit(u, ppois(counts - 1, lambda),
+                          ppois(counts, lambda))),
   model = rep(c("Negative binomial", "Poisson"), each = length(u))
 )
 ggplot(anpit_data, aes(x = u, y = anpit)) +
@@ -1698,33 +1764,30 @@ ggplot(anpit_data, aes(x = u, y = anpit)) +
 ```
 
 The Poisson distribution has too small a variance, and its AnPIT curve in @fig-anpit is S-shaped, because too many counts fall in the tails.
-As in the predictive check of @sec-predictive-check, we can also simulate datasets from each distribution and compare a feature of them with the same feature of the counts.
+As in the simulation check of @sec-simulation-check, we can also simulate datasets from each distribution and compare a feature of them with the same feature of the counts.
 
 ```{r}
 #| label: anpit-zero-check
-# Percentage of zeros in 1,000 datasets of 200 counts simulated from
-# each distribution
-simulate_zeros <- function(simulate) {
-  replicate(1000, 100 * mean(simulate(200) == 0))
-}
+# Percentage of zeros in the 200 counts
 zeros_observed <- 100 * mean(counts == 0)
-zeros_poisson <- simulate_zeros(function(n) rpois(n, lambda))
-zeros_negative_binomial <- simulate_zeros(function(n) {
-  rnbinom(n, size = 1 / alpha, mu = lambda)
-})
+
+# Compare it with 1,000 datasets simulated from a distribution
+check_zeros <- function(simulate) {
+  zeros <- replicate(1000, 100 * mean(simulate(200) == 0))
+  c("Observed" = zeros_observed, "Median" = median(zeros),
+    "At or above" = 100 * mean(zeros >= zeros_observed))
+}
+zeros_check <- rbind(
+  "Poisson" = check_zeros(function(n) rpois(n, lambda)),
+  "Negative binomial" = check_zeros(function(n) {
+    rnbinom(n, size = 1 / alpha, mu = lambda)
+  })
+)
+zeros_check
 ```
 
-```{r}
-#| label: anpit-zero-check-summary
-#| include: false
-poisson_reached <- mean(zeros_poisson >= zeros_observed)
-negative_binomial_reached <- mean(zeros_negative_binomial >=
-                                    zeros_observed)
-```
-
-Of the 200 counts, `r zeros_observed`% are zero.
-The datasets simulated from the Poisson distribution have a median of `r median(zeros_poisson)`% zeros, and `r if (poisson_reached == 0) "none of them has" else paste0("only ", round(100 * poisson_reached, 1), "% of them have")` as many zeros as the counts.
-Under the negative binomial distribution, `r round(100 * negative_binomial_reached)`% of the datasets have at least as many.
+The first two columns give the percentage of zeros in the counts and the median percentage in the simulated datasets, and the last one the percentage of datasets with at least as many zeros as the counts.
+`r if (zeros_check["Poisson", "At or above"] == 0) "None" else paste0("Only ", round(zeros_check["Poisson", "At or above"], 1), "%")` of the datasets simulated from the Poisson distribution reach the observed percentage, against `r round(zeros_check["Negative binomial", "At or above"])`% of those simulated from the negative binomial distribution.
 The share of zeros points to the same problem as the AnPIT curve, a lower tail of the Poisson distribution that is too thin.
 
 In cross-validation, $F_i$ is the predictive distribution of the $i$-th held-out outcome given the training data.
@@ -1742,7 +1805,7 @@ RiskMap then draws the curve without the area and the band that we describe belo
 #| fig-width: 6.5
 #| fig-asp: 0.8
 #| out-width: "100%"
-#| fig-cap: "AnPIT curves of three models for river blindness in Liberia, from (a) leave-one-out and (b) cluster cross-validation. The dashed line is the identity, and the band contains the whole curve of a correct model with a probability of 95%. Each panel gives the area between the curve and the identity line, and the limit that the area of a correct model is below with a probability of 95%."
+#| fig-cap: "AnPIT curves of three models for river blindness in Liberia, from (a) leave-one-out and (b) cluster cross-validation. The dashed line is the identity, and the band contains the whole curve of a correct model with a probability of 95%. Parts of a curve outside its band are in orange. Each panel gives the area between the curve and the identity line, and the limit that the area of a correct model is below with a probability of 95%."
 loo_calibration <- plot_cross_validation(liberia_loo,
                                          type = "calibration")
 cluster_calibration <- plot_cross_validation(liberia_clusters,
@@ -1759,32 +1822,113 @@ loo_calibration / cluster_calibration +
 area_range <- function(result, column) {
   format(range(summary(result)[[column]]), digits = 2)
 }
+cluster_areas <- summary(liberia_clusters)
 ```
 
-The curves in @fig-liberia-anpit stay close to the identity line, and inside their bands, for the three models and both splits.
+The curves in @fig-liberia-anpit stay close to the identity line for the three models and both splits.
+All of them are inside their bands except that of $M_1$ in cluster cross-validation, which leaves its band slightly at values of $u$ around 0.35 and at its two ends.
 The area between a curve and the identity line summarises the departure in one number, which RiskMap reports as `PIT_area`.
 A correct model does not give an area of zero, because the test observations are finite in number, because neighbouring observations tend to lie above or below their predictions together, and because the parameters were estimated from the same data.
 To find the areas that a correct model gives, RiskMap simulates 999 datasets from an approximation to the fitted model and cross-validates each of them as it did the data, with the parameters estimated again.
 It reports `PIT_area_limit`, the area that 95% of these datasets stay below, and the band contains the whole curves of 95% of them.
 In leave-one-out cross-validation the areas are between `r area_range(liberia_loo, "PIT_area")[1]` and `r area_range(liberia_loo, "PIT_area")[2]`, and their limits between `r area_range(liberia_loo, "PIT_area_limit")[1]` and `r area_range(liberia_loo, "PIT_area_limit")[2]`.
 In cluster cross-validation the areas are between `r area_range(liberia_clusters, "PIT_area")[1]` and `r area_range(liberia_clusters, "PIT_area")[2]`, and their limits between `r area_range(liberia_clusters, "PIT_area_limit")[1]` and `r area_range(liberia_clusters, "PIT_area_limit")[2]`.
-Every area is below its limit, so we find no sign that any of the models is badly calibrated, and calibration does not choose between them.
+Every area is below its limit, except that of $M_1$ in cluster cross-validation, `r format(cluster_areas["M1", "PIT_area"], digits = 3)` against a limit of `r format(cluster_areas["M1", "PIT_area_limit"], digits = 3)`, while the area of $M_2$ is just below its limit.
+Far from the data, then, $M_1$ and $M_2$ are at the edge of what a correct model gives.
+Between the villages the curves give no sign that any of the models is badly calibrated, and they do not choose between them.
 Below the limit, a smaller area does not mean a better model, because it mostly reflects chance, so areas should not be used to rank models.
 
+The curves summarise all the villages together.
+A model can be too certain in one place and not certain enough in another, and still look calibrated overall.
+@fig-liberia-pit-groups checks this for $M_1$ in leave-one-out cross-validation, by drawing the AnPIT curve and the histogram of the PIT for all the villages, and then separately for those within 40 km of the sea and those further inland.
+
 ```{r}
-#| label: liberia-low-villages-pit
-#| include: false
-# Leave-one-out probability under M1 of a count at or below the
-# observed one, for the villages with prevalence below 5%
-loo_m1 <- liberia_loo$scores[liberia_loo$scores$model == "M1", ]
-pit_low <- loo_m1$pit_upper[loo_m1$row %in% which(low)]
-pit_other <- loo_m1$pit_upper[!(loo_m1$row %in% which(low))]
-others_below <- sum(pit_other < 0.1)
+#| label: fig-liberia-pit-groups
+#| echo: false
+#| fig-width: 6.5
+#| fig-asp: 0.77
+#| out-width: "100%"
+#| fig-cap: "Calibration of $M_1$ in leave-one-out cross-validation, for all the villages, for those within 40 km of the sea and for those further inland, with the number of villages in brackets. (a) AnPIT curves, with the identity as the dashed line. (b) Histograms of the nonrandomized PIT, with the uniform density as the dashed line."
+loo_m1 <- subset(liberia_loo$scores, model == "M1")
+distance <- liberia$coast_km[loo_m1$row]
+groups <- list("All villages" = loo_m1,
+               "Within 40 km of the sea" = loo_m1[distance <= 40, ],
+               "Further inland" = loo_m1[distance > 40, ])
+names(groups) <- paste0(names(groups), " (", sapply(groups, nrow), ")")
+
+# AnPIT of each group at the values u
+group_anpit <- function(u) {
+  do.call(rbind, lapply(names(groups), function(name) {
+    data.frame(group = factor(name, levels = names(groups)), u = u,
+               anpit = compute_anpit(u, groups[[name]]$pit_lower,
+                                     groups[[name]]$pit_upper))
+  }))
+}
+curves_plot <- ggplot(group_anpit(seq(0, 1, by = 0.01)),
+                      aes(x = u, y = anpit)) +
+  geom_abline(linetype = "dashed") +
+  geom_line(colour = "#00857F", linewidth = 0.7) +
+  facet_wrap(~ group) +
+  scale_x_continuous(breaks = c(0, 0.5, 1)) +
+  scale_y_continuous(breaks = c(0, 0.5, 1)) +
+  labs(x = "u", y = "AnPIT(u)") +
+  theme_minimal()
+
+# The AnPIT increases over a bar by the share of the PIT in that bar
+bars <- group_anpit(seq(0, 1, by = 0.1))
+bars$density <- ave(bars$anpit, bars$group,
+                    FUN = function(x) c(NA, diff(x) / 0.1))
+histograms_plot <- ggplot(bars[bars$u > 0, ],
+                          aes(x = u - 0.05, y = density)) +
+  geom_col(width = 0.1, fill = "#9BBFB8", colour = "white") +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  facet_wrap(~ group) +
+  scale_x_continuous(breaks = c(0, 0.5, 1)) +
+  labs(x = "PIT", y = "Density") +
+  theme_minimal()
+curves_plot / histograms_plot +
+  plot_layout(heights = c(1.35, 1)) +
+  plot_annotation(tag_levels = "a", tag_prefix = "(",
+                  tag_suffix = ")") &
+  theme(panel.spacing.x = unit(1, "lines"))
 ```
 
-The curves summarise all the villages, so a few badly predicted ones hardly move them.
-In leave-one-out cross-validation, $M_1$ gave a count at or below the observed one a probability below 0.1 in `r sum(pit_low < 0.1)` of the `r n_low` coastal villages of @sec-predictive-check, and in `r if (others_below == 0) "none" else others_below` of the other `r length(pit_other)` villages.
-$M_1$ predicts too high a prevalence there, as the predictive check suggested.
+Over all the villages, the curve stays close to the identity line and the histogram has no clear shape.
+Near the sea the histogram has a U shape, so the predictions there are too narrow.
+Further inland the tails are almost empty, so the predictions are too wide.
+A likely reason is that $S(x)$ has the same variance everywhere, whereas prevalence varies more near the sea than further inland.
+The `groups` argument of `plot_cross_validation()` draws the same comparison for any groups of the data, with a panel for each group, and adds the band, the area and the limit of each group.
+
+```{r}
+#| label: plot-liberia-coast-groups
+#| eval: false
+# Calibration of M1 near the sea and further inland
+coast_group <- ifelse(liberia$coast_km <= 40, "Near the sea",
+                      "Further inland")
+plot_cross_validation(liberia_loo, model = "M1", groups = coast_group)
+```
+
+```{r}
+#| label: liberia-pit-groups-summary
+#| include: false
+# Area and limit of each group, from the labels of the curves
+coast_group <- factor(ifelse(liberia$coast_km <= 40, "Near the sea",
+                             "Further inland"),
+                      levels = c("Near the sea", "Further inland"))
+group_curves <- plot_cross_validation(liberia_loo, model = "M1",
+                                      groups = coast_group)
+group_labels <- Filter(function(layer) inherits(layer$geom, "GeomText"),
+                       group_curves$layers)[[1]]$data
+group_area <- function(k, column) {
+  format(round(group_labels[[column]][k], 3), nsmall = 3)
+}
+```
+
+The areas of both groups are above their limits, `r group_area(1, "PIT_area")` against `r group_area(1, "PIT_area_limit")` near the sea and `r group_area(2, "PIT_area")` against `r group_area(2, "PIT_area_limit")` further inland, so both departures are larger than chance would give, although the curve of all the villages stays inside its band in @fig-liberia-anpit.
+
+It is worth checking calibration within a few groups that matter for how the predictions will be used, such as regions or urban and rural areas, or that the simulation check points to, as the coast does here.
+The groups should be chosen before looking at their calibration, and from what we know about the locations rather than from the observed outcomes.
+They should also be few and not too small, because with many groups some will look badly calibrated by chance.
 
 ### Comparing models with scoring rules {#sec-cv-scores}
 
@@ -1797,7 +1941,7 @@ where $\mathbf{1}(\cdot)$ is the indicator function.
 For a binomial outcome with $n_i$ people tested the integral becomes a sum over the possible counts,
 $$\text{CRPS}(F_i, y_i) = \sum_{k=0}^{n_i} \left[ F_i(k) - \mathbf{1}(k \geq y_i) \right]^2.$$
 Lower values are better.
-The CRPS has the units of the outcome, which are counts of positive people here, so villages where more people were tested weigh more.
+The CRPS has the units of the outcome, which are counts for a binomial outcome, so locations where more people were tested weigh more.
 
 The *scaled CRPS* (SCRPS) of @bolin2023 divides the CRPS by the spread that the predictive distribution expects of itself.
 As reported by RiskMap, it is
@@ -1805,7 +1949,8 @@ $$\text{SCRPS}(F_i, y_i) = \frac{1}{2} \left[ 1 + \frac{\text{CRPS}(F_i, y_i)}{\
 where $\text{CRPS}(F_i, F_i)$ is the expected CRPS when the observation is drawn from $F_i$.
 This is the negative of the score of @bolin2023, so that lower values are better for both scores.
 Observations with a large predictive variance dominate the average CRPS but not the average SCRPS, which gives similar weight to all observations.
-The CRPS is preferable when errors in large counts matter more, and the SCRPS when all locations matter equally.
+The predictive variance is large far from the data and, for counts, where many people are tested or many cases are expected.
+The CRPS is preferable when errors at these locations matter more, and the SCRPS when all locations matter equally.
 
 Let $m_j$ be the number of observations in the $j$-th of $T$ test sets, and $r_M(x)$ the score of model $M$ at location $x$.
 The average score over all test observations is
@@ -1813,7 +1958,7 @@ $$\bar{r}_M = \frac{1}{\sum_{j=1}^T m_j} \sum_{j=1}^{T} \sum_{k=1}^{m_j} r_{M}\l
 where $x_{jk}$ is the $k$-th location of the $j$-th test set.
 All models are scored on the same observations, so we compare two of them through the differences of their scores at each observation.
 The mean difference and its standard error tell us whether the models differ by more than chance.
-The standard error treats the villages as independent, so it is only approximate.
+The standard error treats the observations as independent, so it is only approximate.
 
 #### Example: scores of three models for river blindness in Liberia
 
@@ -1821,14 +1966,18 @@ The `summary()` of a cross-validation gives the average scores of each model, an
 
 ```{r}
 #| label: compare-liberia-scores
-loo_summary <- summary(liberia_loo, reference = "M1")
-cluster_summary <- summary(liberia_clusters, reference = "M1")
-loo_summary
+summary(liberia_loo, reference = "M1")
 ```
+
+The same call with `liberia_clusters` gives the scores of the cluster cross-validation, and @tbl-liberia-cv-scores puts the two together.
+For a report, `to_table()` formats the scores of one cross-validation as a table.
 
 ```{r}
 #| label: tbl-liberia-cv-scores
+#| echo: false
 #| tbl-cap: "Average CRPS and SCRPS of three models for river blindness in Liberia, in leave-one-out (LOO) and cluster cross-validation with refitted parameters. Each average is followed by its mean difference from $M_1$, with the standard error in brackets. Lower scores are better."
+loo_summary <- summary(liberia_loo, reference = "M1")
+cluster_summary <- summary(liberia_clusters, reference = "M1")
 # Average score and its difference from M1, with the standard error
 format_scores <- function(x, score) {
   difference <- sprintf("%+.2f (%.2f)",
@@ -1838,7 +1987,7 @@ format_scores <- function(x, score) {
              difference = ifelse(rownames(x) == "M1", "", difference))
 }
 score_table <- cbind(
-  c("$M_0$, no covariate", "$M_1$, log elevation", "$M_2$, spline"),
+  c("$M_0$, no covariate", "$M_1$, log distance", "$M_2$, spline"),
   format_scores(loo_summary, "CRPS"),
   format_scores(loo_summary, "SCRPS"),
   format_scores(cluster_summary, "CRPS"),
@@ -1852,19 +2001,19 @@ knitr::kable(score_table,
              align = c("l", rep("r", 8)))
 ```
 
-The results are in @tbl-liberia-cv-scores.
-In leave-one-out cross-validation, $M_2$ has a higher CRPS than $M_1$ by about two standard errors, which favours the logarithm over the spline, the question that Chapter 3 left open.
-$M_0$, without elevation, has a slightly lower CRPS than $M_1$, but the difference is close to its standard error, and the SCRPS gives the same picture.
-Between the villages, then, we cannot show that elevation helps.
+In leave-one-out cross-validation, $M_1$ and $M_2$ have about the same CRPS, and their difference is well within its standard error, so between the villages the data do not settle whether the logarithm or the spline is better, the question that Chapter 3 left open.
+$M_0$, without the distance to the coast, has a higher CRPS than $M_1$, by about one and a half standard errors, and the SCRPS gives the same picture.
+Between the villages, then, the distance to the coast helps, but only a little.
 One reason is that binomial sampling noise is larger than the spatial effect.
 With about `r round(mean(liberia$ntest))` people tested in a village, the standard deviation of the observed prevalence near 20% is about `r round(100 * sqrt(0.2 * 0.8 / mean(liberia$ntest)), 1)` percentage points, and the spatial effect has a standard deviation of about `r round(100 * 0.2 * 0.8 * sqrt(coef(fit_liberia)$sigma2), 1)` points on the same scale.
-Another is that $M_0$ replaces the gradient of elevation by a surface with a very long scale of spatial correlation, $\hat\phi =$ `r round(coef(fit_m0)$phi)` km, which can serve almost as well between the villages.
-Cluster cross-validation, which predicts further from the data, separates them.
-There $M_0$ has a higher CRPS than $M_1$, by about two standard errors, whereas $M_1$ and $M_2$ score about the same.
-Most of the difference comes from one cluster, the low-lying villages of the north-western coast, whose low prevalence $M_1$ predicts from their elevation and $M_0$ cannot.
+Another is that $M_0$ replaces the gradient of the distance to the coast by a surface with a very long scale of spatial correlation, $\hat\phi =$ `r round(coef(fit_m0)$phi)` km, which can serve almost as well between the villages.
+Cluster cross-validation, which predicts further from the data, separates the models more clearly.
+There $M_0$ has a higher CRPS than $M_1$, by about three standard errors, and $M_2$ a lower one, by about two.
+Most of the difference between $M_0$ and $M_1$ comes from one cluster, the villages of the north-western coast, whose low prevalence $M_1$ predicts from their distance to the coast and $M_0$ cannot.
 The difference therefore rests on few villages, and its standard error, which treats them as independent, makes it look more precise than it is.
-In the SCRPS, which weighs the villages more equally, the gains of $M_0$ in the cluster to the north-east of Monrovia offset these losses, and the two models do not differ.
-The predictive check of @sec-predictive-check separated $M_0$ from $M_1$ more clearly, because it compared them on a feature, the link with elevation, that a score averaged over villages hides.
+In the SCRPS, which weighs the villages more equally, the gains of $M_0$ in the cluster to the north-east of Monrovia offset part of these losses, and the difference is less than two standard errors.
+Far from the data, the spline of $M_2$, which is almost flat beyond 40 km, predicts better than the logarithm of $M_1$, which keeps rising inland.
+The simulation check of @sec-simulation-check separated $M_0$ from $M_1$ more clearly, because it compared them on a feature, the link with the distance to the coast, that a score averaged over villages hides.
 
 ```{r}
 #| label: fig-liberia-crps-difference
@@ -1879,17 +2028,228 @@ plot_cross_validation(liberia_loo, type = "score", score = "CRPS",
 ```
 
 @fig-liberia-crps-difference shows where the two models differ.
-The three largest differences are in favour of $M_0$, at villages inland to the east of Monrovia.
-Two of them lie at 17 m and 18 m and have a prevalence of 26% and 28%, much higher than elevation suggests, and the third lies at 127 m and has a prevalence of 2%, much lower.
+The three largest differences are in favour of $M_0$, at two villages to the east of Monrovia and one on the north-western coast.
+All three lie within 12 km of the sea and have a prevalence of 28%, 26% and 12%, much higher than the distance to the coast suggests.
 $M_1$ predicts better at several villages along the coast, where the prevalence is low.
 At most villages the difference is small.
+
+### Checking predictions for areas {#sec-cv-areas}
+
+Checks of single observations can miss what matters for areas.
+A model can predict areas better than another with no visible difference in the scores of single observations [@wang2015difficulty].
+The county targets of @sec-liberia-prediction-2 combine the surface over many locations, so they depend on the joint predictions, which the checks of single villages do not test.
+For a county we can observe the pooled prevalence of its surveyed villages, the number of people with nodules over the number examined, but not the prevalence among all its adults that we predicted.
+Checks of the pooled prevalence therefore test the joint predictions from which the county targets are built, but not the targets themselves.
+
+Both kinds of check extend to areas.
+In a simulation check, we calculate the features from the counties instead of the villages.
+Which features should we compare?
+The decisions of @sec-liberia-prediction-2 depend on how far each county is from the threshold, so the model must allow the counties to differ as much as they do.
+A model that cannot produce counties as low or as high as the observed ones pulls its predictions for such counties towards the middle, and so towards the threshold of 20%.
+We therefore compare the lowest and the highest pooled prevalence among the counties with those of the simulated datasets.
+Like the distribution of prevalence across the villages, the two ends depend on the whole shape of the variation between the counties rather than on a single parameter, whereas the spread of the counties depends more directly on the variance of $S(x)$, which is estimated from how much the villages differ.
+We take both ends, chosen before looking at the counties, so that the check does not single out a county that we already know to be unusual.
+
+```{r}
+#| label: assess-liberia-county-fit
+# County of each village. The simulated datasets keep the rows of
+# liberia, in the same order
+village_county <- st_join(liberia, liberia_adm1)$shapeName
+
+# Lowest and highest pooled prevalence of the counties. Dropping the
+# locations first stops summarise() from merging them for each county
+describe_counties <- function(data) {
+  counties <- data |>
+    st_drop_geometry() |>
+    mutate(county = village_county) |>
+    group_by(county) |>
+    summarise(prevalence = 100 * sum(npos) / sum(ntest))
+  c("Lowest county prevalence (%)" = min(counties$prevalence),
+    "Highest county prevalence (%)" = max(counties$prevalence))
+}
+county_check <- assess_fit(liberia_models,
+                           statistics = describe_counties,
+                           seed = 2026, messages = FALSE)
+```
+
+```{r}
+#| label: fig-liberia-county-check
+#| fig-width: 6.5
+#| fig-asp: 0.55
+#| out-width: "100%"
+#| fig-cap: "Simulation check of three models for river blindness in Liberia with two features of the counties, the lowest and the highest pooled prevalence of their surveyed villages. The histograms show the features of 1,000 datasets simulated from each model, with the values at or above the observed one in the darker colour, and the vertical lines show the observed features."
+plot_simulation_check(county_check)
+```
+
+```{r}
+#| label: liberia-county-check-summary
+#| include: false
+county_check_summary <- summary(county_check)
+county_reached <- function(model_name, feature) {
+  row <- subset(county_check_summary,
+                model == model_name & statistic == feature)
+  round(100 * row$at_or_above, 1)
+}
+lowest <- "Lowest county prevalence (%)"
+# Pooled prevalence and number examined of each county
+counties <- liberia |>
+  st_drop_geometry() |>
+  mutate(county = village_county) |>
+  group_by(county) |>
+  summarise(prevalence = 100 * sum(npos) / sum(ntest),
+            positive = sum(npos), tested = sum(ntest))
+county_prevalence <- counties$prevalence
+lowest_county <- counties$county[which.min(county_prevalence)]
+highest_county <- counties$county[which.max(county_prevalence)]
+lowest_tested <- counties$tested[which.min(county_prevalence)]
+lowest_positive <- counties$positive[which.min(county_prevalence)]
+# Exact 95% confidence interval of its pooled prevalence (%)
+lowest_ci <- 100 * binom.test(lowest_positive, lowest_tested)$conf.int
+# Its probability of exceeding 20%, from Section 4.3
+lowest_exceedance <- county_probability[[lowest_county]]
+lowest_coast <- ceiling(max(liberia$coast_km[village_county ==
+                                               lowest_county]))
+# The text says that this county has two surveyed villages
+stopifnot(sum(village_county == lowest_county) == 2)
+```
+
+In @fig-liberia-county-check, the three models reproduce the highest pooled prevalence, that of `r highest_county` with `r format(round(max(county_prevalence), 1), nsmall = 1)`%.
+The lowest is that of `r lowest_county`, `r format(round(min(county_prevalence), 1), nsmall = 1)`%, and `r county_reached("M1", lowest)`% of the datasets simulated from $M_1$ and `r county_reached("M2", lowest)`% of those simulated from $M_2$ have a lowest county at or above it, so neither model produces a county as low as `r lowest_county`.
+`r lowest_county` has only two surveyed villages, with `r lowest_tested` people examined, but its small size does not explain the miss, because the simulations keep the numbers examined in the data and so have the same sampling noise.
+Its two villages, both within `r lowest_coast` km of the sea, are among the villages with prevalence below 5% of @fig-liberia-low-villages, so this is the miss that the distribution of prevalence across the villages showed, now seen in a county.
+With the same variance of $S(x)$ everywhere, the variance that fits the other villages is too small to make a whole county this low.
+$M_0$ passes, but only because its simulated values are so spread out that almost any county would pass, as for its distribution across the villages.
+
+Whether the miss matters depends on the decision that the predictions support.
+In @fig-liberia-county-classes, `r lowest_county` is in the likely below class, with a probability of exceeding 20% of `r if (lowest_exceedance < 0.005) "almost zero" else format(round(lowest_exceedance, 2), nsmall = 2)`.
+If the model overstates its prevalence, the county is even further below the threshold, so the decision to classify it as below 20% would not change.
+A miss matters for a decision only when it could move an area across the threshold, so its direction matters as much as its size.
+
+The check tells us that the models cannot produce a county like `r lowest_county`, but not how well they predict each county from the data around it, on which the maps and tables of @sec-liberia-prediction-2 rely.
+Cross-validation answers this second question.
+For it, `create_test_sets()` takes the group of each location in its argument `groups`.
+With `method = "leave_one_out"`, each test set is then a whole county, which is predicted from the villages of the other counties.
+With `pool = TRUE`, `assess_prediction()` predicts the pooled outcome of the villages of each county in a test set from joint draws, here the number of people with nodules over the number examined, and scores it.
+
+```{r}
+#| label: create-liberia-county-test-sets
+# One county in each test set
+county_sets <- create_test_sets(liberia, method = "leave_one_out",
+                                groups = village_county)
+```
+
+```{r}
+#| label: cross-validate-liberia-counties
+#| eval: false
+# Predict the pooled prevalence of each county from the other counties
+county_cv <- assess_prediction(liberia_models, county_sets,
+                               refit = TRUE, pool = TRUE,
+                               seed = 2026, messages = FALSE)
+```
+
+With `type = "interval"`, `plot_cross_validation()` draws the prediction intervals of the pooled outcomes with their observed values (@fig-liberia-county-cv).
+
+```{r}
+#| label: fig-liberia-county-cv
+#| fig-width: 6.5
+#| fig-asp: 0.7
+#| out-width: "100%"
+#| fig-cap: "Cross-validation of three models for river blindness in Liberia with whole counties held out. Each county has the 50% (thick) and 90% (thin) prediction intervals of the pooled prevalence of its surveyed villages, predicted from the other counties, with the median as a dot and the observed pooled prevalence as a cross. The crosses are observations, with a sampling noise that the prediction intervals include."
+plot_cross_validation(county_cv, type = "interval")
+```
+
+```{r}
+#| label: liberia-county-cv-summary
+#| include: false
+# Observed pooled prevalence within the 90% interval of a model
+within_90 <- function(predictions) {
+  with(predictions, observed >= lower_90 & observed <= upper_90)
+}
+county_m1 <- subset(county_cv$predictions, model == "M1")
+county_outside <- county_m1[!within_90(county_m1), ]
+# The text says that the lowest county is the only one outside
+stopifnot(identical(county_outside$group, lowest_county))
+lowest_m1 <- county_m1[county_m1$group == lowest_county, ]
+# Largest difference of the average CRPS from M1, in standard errors
+county_scores <- summary(county_cv, reference = "M1")
+crps_ratio <- max(abs(county_scores$CRPS_difference /
+                        county_scores$CRPS_se), na.rm = TRUE)
+stopifnot(crps_ratio < 1 / 3)
+
+# Distinct test sets of the half counties, since a county with two or
+# three villages has only two or three of them
+half_all <- subset(half_cv$predictions, model == "M1")
+held_out <- sapply(half_cv$test_sets$sets,
+                   function(set) paste(sort(set$test), collapse = " "))
+half_m1 <- half_all[!duplicated(held_out[half_all$test_set]), ]
+half_counties <- half_m1 |>
+  group_by(group) |>
+  summarise(sets = n(), above = sum(observed > upper_90),
+            below = sum(observed < lower_90))
+lowest_half <- subset(half_counties, group == lowest_county)
+# The text says that both of its villages are below their intervals
+stopifnot(lowest_half$sets == 2, lowest_half$below == 2)
+# The two counties most often above their intervals
+half_above <- half_counties |>
+  filter(above > 0) |>
+  arrange(desc(above / sets)) |>
+  head(2)
+stopifnot(nrow(half_above) == 2)
+# Probability of exceeding 20% of these counties, from Section 4.3
+above_exceedance <- county_probability[half_above$group]
+# The text says that the three counties are in the likely below class
+stopifnot(all(county_probability[c(lowest_county,
+                                   half_above$group)] <= 0.2))
+percent <- function(x) format(round(100 * x, 1), nsmall = 1)
+```
+
+The observed prevalence of `r nrow(county_m1) - nrow(county_outside)` of the `r nrow(county_m1)` counties lies within the 90% interval of $M_1$.
+The exception is `r lowest_county`, observed at `r percent(lowest_m1$observed)`% against an interval from `r percent(lowest_m1$lower_90)`% to `r percent(lowest_m1$upper_90)`%, the county that the simulation check singled out.
+The crosses are observations rather than the true prevalence of the counties.
+The pooled prevalence of `r lowest_county`, `r lowest_positive` people with nodules among `r lowest_tested` examined, is itself uncertain, with a 95% confidence interval from `r format(round(lowest_ci[1], 1), nsmall = 1)`% to `r format(round(lowest_ci[2], 1), nsmall = 1)`%, and it describes the surveyed villages rather than all the adults of the county.
+The prediction intervals are for this observed outcome, so they already include its binomial sampling noise, and a cross outside its interval is evidence against the model rather than a measure of how wrong the predicted prevalence of the county is.
+The intervals of $M_0$ are wider, because without the distance to the coast it predicts each county from a surface with a larger variance.
+In `summary(county_cv, reference = "M1")`, the differences between the average CRPS of the models are less than a third of their standard errors, and with 15 counties the scores do not separate the models.
+
+A county held out whole is predicted as a county with no data would be.
+Most counties of a map have some data, and to check their predictions we can hold out part of each county instead, similar to what @price1996bayesian do.
+With `fraction = 0.5` and `repeats = 10`, each test set holds out half of the villages of one county, rounded down and at least one, chosen at random, and the division is repeated ten times.
+
+```{r}
+#| label: cross-validate-liberia-half-counties
+#| eval: false
+# Half of the villages of one county in each test set, ten times
+half_sets <- create_test_sets(liberia, method = "leave_one_out",
+                              groups = village_county, fraction = 0.5,
+                              repeats = 10, seed = 2026)
+half_cv <- assess_prediction(liberia_models, half_sets,
+                             refit = TRUE, pool = TRUE,
+                             seed = 2026, messages = FALSE)
+```
+
+A county with two or three surveyed villages has only two or three ways of holding out half of them, so its ten repeats hold out the same villages several times, and the `r nrow(half_all)` test sets contain `r nrow(half_m1)` different ones.
+Over these, the observed pooled prevalence lies within the 90% interval of $M_1$ in `r percent(mean(within_90(half_m1)))`% of them.
+`r lowest_county` is below its interval whichever of its two villages is held out, and `r half_above$group[1]` and `r half_above$group[2]` are above theirs in `r half_above$above[1]` of their `r half_above$sets[1]` and `r half_above$above[2]` of their `r half_above$sets[2]` test sets.
+Near the sea, villages where almost nobody has nodules lie close to villages where more than a fifth of the people examined have them, and these misses come from predicting one kind of village from the other.
+They are the too narrow predictions near the sea of @fig-liberia-pit-groups, seen in the counties.
+
+The three counties are all in the likely below class of @fig-liberia-county-classes.
+As for the simulation check, the miss for `r lowest_county` does not change its decision.
+For `r half_above$group[1]` and `r half_above$group[2]`, the misses go the other way and suggest that the model may understate their prevalence, which could move them towards the threshold.
+This matters most for `r half_above$group[which.max(above_exceedance)]`, whose probability of exceeding 20% is `r format(round(max(above_exceedance), 2), nsmall = 2)`, close to the cut-off of 0.2 of the uncertain class.
+With 15 counties we look at each county rather than at curves.
+With many areas, such as the hundreds of implementation units of a national programme, the calibration curve and its band of @sec-anpit work for pooled outcomes as they do for villages.
 
 ### Re-estimating the parameters, and other sources of optimism {#sec-cv-refit}
 
 By default, `assess_prediction()` keeps the parameters at the estimates from all the data (`refit = FALSE`) and conditions only the predictions on the training set.
-This is much faster, but the test observations have then contributed to the estimates, so the scores are optimistic.
-The optimism is larger for models with more parameters, and when the test sets are spatial clusters.
-It is close to the in-sample assessment that a penalty such as that of AIC corrects.
+This is much faster than refitting the model to every training set (`refit = TRUE`), and whether it is enough depends on the question.
+To check the calibration of a single model, it is enough.
+The limit and the band of a correct model come from the same procedure, with the parameters kept fixed, and in our simulation studies fixed parameters rejected correct models as rarely as refitted ones and detected miscalibrated models at least as often.
+To compare models by their scores, it is not enough, and we should refit the parameters.
+The test observations have contributed to the estimates, so the scores are optimistic, and more so for models with more parameters, which are then favoured in the comparison.
+The optimism is also larger when the test sets are spatial clusters.
+It is close to that of the in-sample assessment that a penalty such as that of AIC corrects.
 To see its size, we add to $M_1$ four covariates of independent standard normal noise, which have nothing to do with the disease.
 
 ```{r}
@@ -1903,8 +2263,8 @@ add_noise <- function(data, seed) {
   cbind(data, noise)
 }
 
-# Fit the model with log elevation and the noise
-fit_noise <- glgpm(npos ~ log(elevation) + noise1 + noise2 +
+# Fit the model with the log distance to the coast and the noise
+fit_noise <- glgpm(npos ~ log(coast_km) + noise1 + noise2 +
                      noise3 + noise4 + gp(),
                    denominator = ntest,
                    data = add_noise(liberia, seed = 2026),
@@ -1927,14 +2287,17 @@ liberia_loo_refit <- assess_prediction(all_models, loo_sets,
                                        messages = FALSE)
 ```
 
+@tbl-liberia-cv-refit compares the average CRPS of the models in the two assessments, again taken from their `summary()` with $M_1$ as the reference.
+
 ```{r}
 #| label: tbl-liberia-cv-refit
+#| echo: false
 #| tbl-cap: "Average CRPS in leave-one-out cross-validation with the parameters fixed at the estimates from all the data and with the parameters refitted to each training set. $M_3$ has four covariates of noise. The differences from $M_1$ are followed by their standard errors in brackets. Lower scores are better."
 fixed_summary <- summary(liberia_loo_fixed, reference = "M1")
 refit_summary <- summary(liberia_loo_refit, reference = "M1")
 refit_table <- cbind(
-  c("$M_0$, no covariate", "$M_1$, log elevation", "$M_2$, spline",
-    "$M_3$, log elevation and noise"),
+  c("$M_0$, no covariate", "$M_1$, log distance", "$M_2$, spline",
+    "$M_3$, log distance and noise"),
   c(3, 4, 5, 8),
   format_scores(fixed_summary, "CRPS"),
   format_scores(refit_summary, "CRPS")
@@ -1943,31 +2306,6 @@ knitr::kable(refit_table,
              col.names = c("Model", "Parameters", "Fixed",
                            "Difference", "Refitted", "Difference"),
              align = c("l", rep("r", 5)))
-```
-
-```{r}
-#| label: repeat-liberia-noise
-#| eval: false
-# Difference of the mean CRPS from M1 for one set of noise covariates
-noise_difference <- function(seed) {
-  data <- add_noise(liberia, seed)
-  fit_model <- function(formula) {
-    glgpm(formula, denominator = ntest, data = data,
-          distance_crs = 32629, seed = 2026, family = "binomial",
-          messages = FALSE)
-  }
-  models <- list(
-    M1 = fit_model(npos ~ log(elevation) + gp()),
-    M3 = fit_model(npos ~ log(elevation) + noise1 + noise2 +
-                     noise3 + noise4 + gp())
-  )
-  sapply(c(fixed = FALSE, refitted = TRUE), function(refit) {
-    result <- assess_prediction(models, loo_sets, refit = refit,
-                                seed = 2026, messages = FALSE)
-    summary(result, reference = "M1")["M3", "CRPS_difference"]
-  })
-}
-noise_differences <- sapply(3000 + 1:20, noise_difference)
 ```
 
 ```{r}
@@ -1982,23 +2320,20 @@ optimism <- 100 * (refit_summary["M1", "CRPS"] /
 
 With fixed parameters, the four useless covariates cost nothing in @tbl-liberia-cv-refit, because the test data have helped to estimate their effects, and $M_3$ scores about as well as $M_1$, even slightly better.
 Refitting the parameters to each training set shows their cost.
-In 20 sets of noise covariates, $M_3$ had a higher CRPS than $M_1$ in `r refitted_worse` with refitted parameters, by `r format(round(refitted_mean, 2), nsmall = 2)` on average, whereas with fixed parameters it had a lower CRPS than $M_1$, by `r format(round(-fixed_mean, 2), nsmall = 2)` on average.
+We repeated the comparison with 20 sets of noise covariates.
+With refitted parameters, $M_3$ had a higher CRPS than $M_1$ in `r refitted_worse` of them, by `r format(round(refitted_mean, 2), nsmall = 2)` on average, whereas with fixed parameters it had a lower CRPS than $M_1$, by `r format(round(-fixed_mean, 2), nsmall = 2)` on average.
 Refitting also raises the scores of the models themselves, by `r round(optimism)`% for $M_1$, which is optimism that fixed parameters hide.
 
 Simulation studies that we carried out with 100 locations show the same on a larger scale.
 We compared the true model with one that adds six covariates of smooth spatial noise, for Gaussian, Poisson and binomial outcomes and for several kinds of test sets.
 With fixed parameters, the cross-validated CRPS chose the model with noise in 81% to 94% of the datasets, and with refitted parameters in 9% to 18%, close to the 7% to 12% of datasets in which that model really predicted better at new locations.
 The optimism of fixed parameters was largest when the test sets were spatial clusters.
-We should therefore refit the parameters (`refit = TRUE`) whenever we compare models by their scores.
 Models that differ only in their covariance structure, for example with and without a nugget, usually predict new locations almost equally well, and with about 100 locations no criterion separates them reliably.
-Fixed parameters serve to check the calibration of a single model, because the limit and the band of a correct model come from the same procedure.
-In our simulation studies, fixed parameters rejected correct models as rarely as refitted ones and detected miscalibrated models at least as often.
 
 There are two other sources of optimism.
-Choices made by looking at all the data, such as the 150 metre change of slope of $M_2$, favour the models they were made for, and no split of the data removes that advantage.
+Choices made by looking at all the data, such as the 40 km change of slope of $M_2$, favour the models they were made for, and no split of the data removes that advantage.
 Test locations that are much closer to the training data than the prediction locations are make the model look better than it is, as we saw in @sec-split-data.
-Cross-validation compares models on observations, and these contain sampling noise.
-To assess the predictions of the prevalence surface itself we need to know it, which is why we turn to simulation studies in the next section.
+Cross-validation compares models on observations, which contain sampling noise, and never on the prevalence surface itself, which we do not observe.
 
 ::: callout-note
 ## Faster cross-validation
@@ -2009,911 +2344,209 @@ Bayesian software often approximates the leave-one-out predictions by reweightin
 Reweighting works less well when a test set is a whole region, because removing it changes the predictions a lot.
 :::
 
-## Assessing predictions with a simulation study {#sec-sim-pp}
-
-In @sec-compare-pp, we illustrated how to evaluate predictive
-performance in relative terms, specifically by comparing candidate
-models under consideration. In this section, we demonstrate how
-simulation studies can be used to assess the predictive performance of a
-geostatistical model in predicting a spatially continuous target within
-a region of interest. Since a spatially continuous target cannot be
-directly observed, simulations provide a way to generate such targets
-under specified assumptions. This approach allows us to evaluate how
-effectively the model can recover the underlying spatial surface using
-suitable predictive performance metrics.
-
-### Step 1: Define the aim of the simulation study {#sec-sim-step1}
-
-As previously stated, one of the main reasons for carrying out a
-simulation study is the ability to generate spatial surfaces, which are
-typically unobservable in the real world. The purpose of the simulation
-is generally to evaluate how well a given geostatistical model can
-recover that surface and/or draw inferences on some of its properties.
-
-To fully understand the how to carry out a simulation study, it is
-essential to define its two main components: the *true model* and the
-*candidate models* (which can indeed include multiple options).
-
-The **true model** represents the underlying stochastic process that
-generates the data. In a simulation study, the true model is assumed to
-be known because it is explicitly specified by us. It serves as the
-benchmark against which other models are assessed.
-
-The **candidate models** are the geostatistical models that are tested
-or evaluated during the simulation study. These models are proposed
-alternatives to approximate or recover the true spatial surface or its
-properties. Candidate models may differ in terms of their assumptions
-and model complexity.
-
-It is important to highlight that the true model not only serves as a
-benchmark but can also be included among the candidate models. However,
-the true model does not always necessarily outperform other candidate
-models. In some cases, certain candidate models may provide better
-approximations of the spatial surface or its properties, particularly
-when the true model's complexity is too high relative to the available
-sample size. Here, *model complexity* refers to the number of parameters
-in a model. For instance, a true geostatistical model with high
-complexity may include numerous covariates or a highly parameterised
-covariance function. When the sample size is insufficient to reliably
-estimate these parameters, simpler candidate models can sometimes yield
-better performances.
-
-Consider an extreme example where the true model is a spatial Gaussian
-process $S(x)$ with a scale parameter of $\phi = 1$. If only a very
-small fraction of sampled locations are at distances below 1, estimating
-$\phi$ accurately becomes highly challenging, especially with a small
-sample size. In particular the sparsity of close pairs reduces the
-information available to estimate the spatial dependence structure,
-making the estimation of $\phi$ imprecise or even unreliable. In this
-case, a candidate model that does not attempt to explicitly estimate the
-spatial dependence (e.g., a model that relies solely on spatial
-covariates to interpolate the surface) might perform better in
-recovering the spatial structure. This example suggests that a simpler
-or alternative model can sometimes outperform the true model under
-specific sampling and data constraints.
-
-At this point, a natural question arises: how should we choose the true
-model for a simulation study? The answer depends on the specific
-objectives of the study and what we aim to demonstrate. We now provide
-an example to demonstrate this point.
-
-#### Example
-
-In our analysis of the river blindness dataset, we now aim to evaluate
-the effectiveness of using elevation as a spatial predictor. To achieve
-this, we conduct a simulation study to compare the performance of two
-geostatistical models: one that incorporates elevation as a predictor
-and another that excludes it. This example will be revisited throughout
-the steps outlined in this section on simulation. We can chose the
-following true model (henceforth $M_T$) for the simulation $$M_{T}: \:
-\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_{0} + \beta_{1}e(x_i) + \beta_{2}\max\{e(x_i)-150, 0\} + S(x_i).$$ {#eq-true-model-lib}
-
-The true model, described by the equation above,
-assumes a nonlinear relationship with elevation based on a linear spline
-with a single knot at 150 meters. To simulate data from the true model,
-which constitutes the next step in our simulation study, we must first
-define the model parameter values. A reasonable approach is to use the
-maximum likelihood estimates obtained by fitting the binomial
-geostatistical model specified in @eq-true-model-lib. These estimates
-can be derived as shown below.
-
-```{r}
-#| label: set-simulation-seed
-#| eval: false
-set.seed(123)
-true_model <- glgpm(npos ~ elevation + pmax(elevation - 150, 0) + 
-                           gp(),
-                    denominator = ntest,
-                    model_crs = 32629,
-                    family = "binomial",
-                    data = liberia)
-```
-
-```{r}
-#| label: define-simulation-model
-# The parameters of the true model
-coef(true_model)
-```
-
-A natural candidate model to evaluate the usefulness of elevation as a
-covariate is an intercept-only model (referred to here as $M_C$). This
-model is defined as: $$M_{C}: \:
-\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_{0} + S(x_i).$$
-where no covariates are included. This approach makes $M_C$ a suitable
-baseline model, commonly selected when the objective is to assess the
-contribution of covariates to spatial prediction.
-
-### Step 2: Simulate the spatial surface and the data from the true model
-
-In @sec-bootstrap, we have shown how to simulate from a geostatistical
-model, when the goal is simulate data at the observed locations. When we
-want to simulate a spatial surface, a similar approach can be used.
-First of all, we need to generate a regular grid, say $\tilde{X}$,
-covering the study region of interest, say $A$. Based on the notation
-used so far, we use $X$ to denote the set of observed locations which
-are used to simulate the outcome data $Y$. Finally, we use
-$X_{+} = (X, \tilde{X})$ to denote the full set of locations both on the
-grid and at the data points. We can then proceed through the following
-steps to simultaneously simulate values of the surface of interest over
-$\tilde{X}$ and $X$.
-
-1.  Compute the covariance matrix $\Sigma_{+}$ using the combined set of
-    locations $X_{+}$.
-
-2.  If covariates are used, compute the covariates effects
-    $d(x)^\top \beta$ for all the locations in $X_{+}$.
-
-3.  Simulate $B$-times from a multivariate Gaussian distribution with
-    mean vector 0 and covariance $\Sigma_{+}$ as previously defined. We
-    denote the output form this step as $S_{(j)}(\tilde{x})$, for
-    simulations generate on $\tilde{X}$, and with $S_{(j)}(x)$ for
-    simulations on $X$, respectively, for $j=1,\ldots,B$.
-
-4.  Compute the linear predictor at each locations of $X_{+}$, by adding
-    the covariates effects in 3 to the simulated random effects in 4,
-    hence
-    $g\{\mu_{(j)}(\tilde{x})\} = d(\tilde{x})^\top + S_{(j)}(\tilde{x})$
-    for $\tilde{X}$, and $g\{\mu_{(j)}(x)\} = d(x)^\top + S_{(j)}(x)$
-    for $X$.
-
-5.  Only for locations of the data $X$, perform the steps 5A to 7A as
-    explained in @sec-bootstrap, to simulate the data $Y$.
-
-The function `simulate_surface()` in RiskMap can be used to carry out all these
-steps automatically as shown next.
-
-#### Example
-
-Following the steps previously outlined, we first create a grid within
-the boundaries of Liberia and extract the values of elevation on the
-grid from a raster.
-
-```{r}
-#| label: prepare-liberia-simulation-domain
-#| eval: false
-shp <- gb_get_adm0("Liberia")
-shp <- st_transform(shp, crs= 32629)
-
-pred_grid <- create_grid(shp, spacing = 5)
-
-pred_grid$elevation <- terra::extract(liberia_elev, st_coordinates(pred_grid))
-```
-
-The function `simulate_surface()` also requires a sampling functions that
-generates the locations $X$ from which data $Y$ are simulated. In this
-example, we shall consider a sampling function that simply returns the
-locations of the original data.
-
-```{r}
-#| label: define-liberia-sampling-function
-#| eval: false
-sampling_f_lib <- function() {
-  coords_sf <- liberia[, "ntest"]
-  coords_sf <- st_transform(coords_sf, 32629)
-  coords_sf$units_m <- coords_sf$ntest
-  return(coords_sf)
-}
-```
-
-The output of the sampling function must be an `sf` object that must
-contain the number of tested people and its corresponding column must be
-named `units_m`. Also, the returned `sf` object must have a projection
-that correspond to the one used when fitting the model.
-
-We are now ready to run the `simulate_surface()` function.
-
-```{r}
-#| label: simulate-liberia-surfaces
-#| eval: false
-set.seed(123)
-lib_surf_sim <- simulate_surface(n_sim = 200,
-                         pred_grid = pred_grid,
-                         formula = ~ elevation + pmax(elevation - 150, 0) +
-                                     gp(kappa = 0.5),
-                         sampling_f = sampling_f_lib,
-                         family = "binomial",
-                         par0 = coef(true_model))
-```
-
-In the above function, we have simulated $B = 200$ simulations from the
-true model as specified in `formula`. The argument `par0` is used to
-pass the values of the parameters of the true model.
-
-We can now inspect the individual simulated surfaces using the
-`plot_sim_surf()` function, as demonstrated below, which produces
-@fig-surf-sim. This step is useful verifying that the simulations are
-consistent with expectations and free from any warning signs or
-anomalies.
-
-```{r}
-#| label: plot-simulated-liberia-surface
-#| eval: false
-plot_sim_surf(lib_surf_sim, sim = 1)
-```
-
-![Simulated surface for the linear predictor, with locations of the
-simulated data noted by solid black
-points.](./figures/sim_surf1.jpeg){#fig-surf-sim
-fig-align="center"}
-
-### Step 3: Fit the candidate models to the simulated data and predict the target {#sec-sim-step3}
-
-To summarize, the results obtained from Step 1 and Step 2 are as
-follows:
-
-1.  Simulated values for the linear predictor of the true model ($M_T$)
-    over a grid covering the study area.
-2.  Simulated values for the linear predictor of $M_T$ at the data
-    locations.
-3.  Simulated realizations of the data at the data locations.
-
-Next, we use the third output listed above to fit the candidate models
-($M_C$) and make predictions over the grid. Note that each of the
-outputs above has been generated $B$ times, which denotes the number of
-simulations.
-
-Using the notation introduced in @sec-spat-cont-target, let $T(x)$
-denote the spatially continuous target. When the predictive target is at
-the areal level, the necessary adjustments to Step 3 and Step 4 will be
-detailed in @sec-sim-assessment.
-
-The outputs generated in these steps include predictive samples of the
-target over the grid, represented by $T_{(j)}^{(h)}(\tilde{x})$, where:
-$j$ is the index of the $j$-th simulated dataset, for
-$j = 1, \ldots, B$; $h$ is the index of the Monte Carlo samples, for
-$h = 1, \ldots, N$, generated by the Monte Carlo Markov Chain (MCMC)
-algorithm for a given dataset $j$.
-
-An example in R for Step 3 will be provided in the next section, where
-we shall use the function `assess_simulation()`, from the RiskMap package,
-which combines Step 3 and Step 4 into a single step.
-
-### Step 4: Summarize the results using a pre-defined objective function
-
-In this final step, we compare the predictions of the target $T(x)$
-against its true values, originally simulated in Step 1. To do this, we
-need a metric to summarize the results across all $B$ simulations for
-each candidate model $M_C$.
-
-One approach is to use the predictive mean from $M_C$ in each simulation
-and evaluate how it differs from $T(x)$. A natural choice for this
-comparison is the mean squared error (MSE), defined as:
-
-$$\frac{1}{B} \sum_{j=1}^B \sum_{i=1}^q \left(T(\tilde{x}_i) - \hat{T}_{C}(\tilde{x}_i)\right)^2.$$ {#eq-mse}
-
-where $\tilde{x}_i$ is the $i$-th location on the grid $\tilde{X}$,
-$T(\tilde{x}_i)$ represents the true value of the target, and
-$\hat{T}_{C}(\tilde{x}_i)$ is the predictive mean from $M_C$ at location
-$\tilde{x}_i$.
-
-Other options for summarizing the results include using the bias or the
-absolute median deviation. The bias measures the systematic error
-between the predicted and true values and is defined as:
-
-$$\frac{1}{B} \sum_{j=1}^B \sum_{i=1}^q \left(T(\tilde{x}_i) - \hat{T}_{C}(\tilde{x}_i)\right)$$
-
-The median absolute deviation (MAD) focuses on the central tendency of
-the errors, providing a robust measure of variability. It is defined as:
-
-$$\text{median}\left(\left|T(\tilde{x}_i) - T^*_{C}(\tilde{x}_i)\right|\right),$$
-where $T^*_{C}(\tilde{x}_i)$ is the median across all $N$ the Monte
-Carlo samples $T_{(j)}^{(h)}(\tilde{x})$.
-
-#### Example
-
-Using the output from the `simulate_surface()` function, named `lib_surf_sim`, we
-can use as the input to the function `assess_simulation()` which performs Step 3
-and Step 4, previously outlined.
-
-```{r}
-#| label: assess-grid-predictions
-#| eval: false
-res_sim_grid <- assess_simulation(lib_surf_sim,
-                      models = list(M_T = ~  elevation +
-                                             pmax(elevation - 150, 0) +
-                                             gp(),
-                                    M_C = ~ gp()),
-                      f_grid_target = function(x) exp(x)/(1+exp(x)),
-                      pred_objective = "mse",
-                      spatial_scale = "grid")
-```
-
-In this function, we specify the models to be assessed using the
-`models` argument, which is a list of `formula` objects. The formula
-`M_T` represents the true model $M_T$, while `M_C` corresponds to the
-intercept-only model. Note that the coordinate names used in the `gp()`
-function within the formulas are converted according to the CRS
-specified in `lib_suf_sim`.
-
-The argument `f_grid_target` defines our target function $T(x)$ over the
-grid as a transformation of the linear predictor. Specifically,
-`exp(x) / (1 + exp(x))` expresses disease prevalence as our predictive
-target over the grid. The `pred_objective` argument specifies the
-objective function from Step 4, with `pred_objective = "mse"` setting it
-to the mean squared error from @eq-mse. Finally, `spatial_scle = "grid"`
-indicates that the objective function applies to a pixel-level target
-according to the grid stored in `lib_surf_sim`.
-
-We can now look at the summary of `res_sim_grid`.
-
-```{r}
-#| label: summarize-grid-assessment
-summary(res_sim_grid)
-```
-
-The results reported here present the average and standard deviation
-across 200 simulations for the models $M_C$ and $M_T$. The differences
-between the two models are negligible, indicating that the point
-predictions generated by $M_C$ and $M_T$ perform similarly in recovering
-the true prevalence surface for river blindness in Liberia.
-
-This result should not be surprising, as estimating regression
-relationships with prevalence data can be challenging, potentially
-limiting their predictive advantage. However, incorporating covariates
-enhances model interpretability, allowing us to understand why the model
-makes certain predictions in specific areas, which an intercept-only
-model cannot provide. Thus, even if the model with covariates does not
-achieve the best predictive performance, we may still choose to retain
-the covariates, in this case elevation, for their interpretative value.
-
-### Assessessment of threshold-based classification of spatial units using geostatistical models {#sec-sim-assessment}
-
-In this section, we address the specific problem of evaluating how
-effectively a geostatistical model classifies areal units into
-predefined categories of a disease indicator, such as prevalence. This
-issue is particularly relevant when dealing with areal-level targets
-(@sec-areal-target) as opposed to spatially continuous targets
-(@sec-spat-cont-target). This prediction problem arises when policy
-decisions regarding interventions are often based on the classification
-of the areal-level target into predefined categories at the level of
-administrative regions; see, for example, @johnson2021 and @puranik2024.
-
-To formalize this problem mathematically, let $\mathcal{T}_i$ represent
-the true value of the areal-level target (e.g., the average prevalence
-over a district), and let $\hat{\mathcal{T}}_{C,i}$ denote the
-corresponding prediction produced by the candidate model $M_C$. Note
-that $\mathcal{T}_i$ can be easily calculated in Step 1 during
-simulations from the true model (@sec-sim-step1).
-
-Now, consider that the target $\mathcal{T}_i$ is categorized into
-predefined classes, which are typically thresholds or ranges of the
-disease indicator (such as values that define low, medium, and high
-levels). Denote the true membership class of areal unit $i$ by
-$\mathcal{D}_i$, which is determined based on $\mathcal{T}_i$, and the
-predicted membership class by $\hat{\mathcal{D}}_{C,i}$, determined
-based on $\hat{\mathcal{T}}_{C,i}$. The goal is to assess the overall
-quality of the classification, which involves evaluating how well the
-predicted classes $\hat{\mathcal{D}}_{C,i}$ agree with the true classes
-$\mathcal{C}_i$ across all areal units and simulations. This assessment
-provides insight into the model's ability to accurately classify regions
-according to the chosen disease indicator and thus guide effective
-policy decisions.
-
-The required changes to Step 3 (@sec-sim-step3) consist of simply
-carrying the predictions over the areal units as explained in
-@sec-areal-target.
-
-For Step 4, which concerns how we summarize the agreement between the
-classification generated by $M_C$ and the true classes $\mathcal{D}_i$,
-we can proceed as follows. First, we distinguish between indicators that
-can be computed for a given region and those that summarize performance
-across all regions.
-
-Assessing classification performance can be approached similarly to
-evaluating a diagnostic test. Here, true positives, true negatives,
-false positives, and false negatives are defined at the level of
-individual spatial units that subdivide the study area. Hence, key
-indicators include:
-
-1.  *Sensitivity*: The proportion of areal units correctly classified as
-    belonging to the true membership class when conditioned on that true
-    class:
-
-    $$\text{Sensitivity} = \frac{\text{True Positives (TP)}}{\text{True Positives (TP)} + \text{False Negatives (FN)}}$$
-
-2.  *Specificity* (True Negative Rate): The proportion of areal units
-    not belonging to a given membership class that are correctly
-    classified as not being in that class:
-
-    $$\text{Specificity} = \frac{\text{True Negatives (TN)}}{\text{True Negatives (TN)} + \text{False Positives (FP)}}$$
-
-3.  *Positive Predictive Value (PPV)*: The proportion of areal units
-    predicted to belong to a membership class that are correctly
-    classified, conditioned on the predicted membership class:
-
-    $$\text{PPV} = \frac{\text{True Positives (TP)}}{\text{True Positives (TP)} + \text{False Positives (FP)}}$$
-
-4.  *Negative Predictive Value (NPV)*: The proportion of areal units
-    predicted not to belong to a membership class that are correctly
-    classified, conditioned on the predicted membership class:
-
-    $$\text{NPV} = \frac{\text{True Negatives (TN)}}{\text{True Negatives (TN)} + \text{False Negatives (FN)}}$$
-
-5.  *Correct Classification Rate*: The overall proportion of areal units
-    whose predicted membership class matches the true membership class:
-
-    $$\text{Correct Classification Rate} = \frac{\text{True Positives (TP)} + \text{True Negatives (TN)}}{\text{Total Cases (TP + TN + FP + FN)}}$$
-
-Note that for multiple classes, the indicators above are computed by
-comparing each class in turn against all other classes combined. This
-allows us to create a 2 by 2 table, enabling the calculation of the
-indicators above.
-
-The choice between sensitivity, specificity, PPV, and NPV depends on the
-specific public health context and the priorities of the decision-making
-process. Sensitivity and specificity are conditioned on the *true
-membership class*, making them useful for assessing the model's
-performance in terms of correctly identifying or excluding true
-positives or negatives. PPV and NPV are conditioned on the *predicted
-membership class*, making them more informative about the
-trustworthiness of predictions, especially when prevalence varies
-significantly across regions.
-
-We can thus summarize the difference of each indicator as follows.
-
-- Sensitivity is most appropriate when the priority is to ensure that
-  true positive cases (e.g., high-prevalence regions) are not missed.
-  Sensitivity is useful in contexts where failing to identify true cases
-  could have severe consequences, such as delaying critical
-  interventions or underestimating resource needs. For example, during
-  an outbreak, ensuring all high-risk areas are flagged is crucial, even
-  if this increases the number of false positives.
-
-- Specificity is more suitable when the focus is on minimizing false
-  positives, which is critical in contexts where over-classification
-  could lead to unnecessary interventions or misallocation of resources.
-  Specificity may be particularly important in low-prevalence scenarios,
-  where the cost of acting on false alarms could outweigh the benefits
-  of capturing all true positives.
-
-- PPV is appropriate when the emphasis is on the reliability of positive
-  predictions, i.e., how confident we can be that regions classified as
-  high-prevalence are truly high-prevalence. PPV is heavily influenced
-  by the prevalence of the condition being classified, making it
-  especially relevant in scenarios where actionable decisions depend on
-  the certainty of a positive classification.
-
-- NPV is most relevant when it is critical to trust negative
-  predictions, i.e., ensuring that regions predicted as low-prevalence
-  are indeed low-prevalence. NPV is particularly important in
-  low-prevalence settings, where a high proportion of predicted
-  negatives are true negatives.
-
-Ultimately, the selection of indicators should result from a dialogue
-between statisticians, epidemiologists, and policy makers, ensuring
-alignment with the specific priorities and policy decisions being
-informed by the model's classifications.
-
-#### Example
-
-Using the same models, $M_T$ and $M_C$, from the river blindness example
-in Liberia, we now compare their performance in classifying admin level
-1 regions into two prevalence categories, $(0, 0.2)$ and \$(0.2, 1) \$.
-The assessment is conducted using `assess_simulation()`, where the prevalence
-surface is first aggregated at the areal level before classification.
-
-```{r}
-#| label: prepare-area-assessment
-#| eval: false
-# Admin level 1 boundaries
-shp_adm <- gb_get_adm1("Liberia")
-shp_adm <- st_transform(shp_adm, crs= 32629)
-
-res_sim_area <- assess_simulation(lib_surf_sim,
-                      models = list(M_T = ~  elevation +
-                                      pmax(elevation - 150, 0) +
-                                      gp(),
-                                    M_C = ~ gp()),
-                      f_grid_target = function(x) exp(x)/(1+exp(x)),
-                      f_area_target = mean,
-                      pred_objective = "classify", shp = shp_adm,
-                      categories = c(0,0.2,1),
-                      spatial_scale = "area")
-```
-
-The implementation first loads the admin level 1 shapefiles for Liberia,
-transforming them to the appropriate coordinate reference system. The
-arugment `f_area_target` is set to `mean`, ensuring that the target
-prevalence for each region is computed as the average over the area,
-corresponding to
-
-$$\frac{1}{|A|} \int_A T(x) \, dx$$
-The classification is performed by specifying
-`pred_objective = "classify"`, meaning the models are evaluated based on
-their ability to assign regions to the correct prevalence class. The
-`categories` argument defines the classification thresholds, requiring
-at least three values to distinguish between two classes. The
-`spatial_scale` is set to `"area"`, meaning predictions are made at the
-level of administrative regions which are specified by the shapefile
-`shp_adm`, passed to the argument `shp`.
-
-Finally, we can examine the results of the simulation through the
-summary function.
-
-```{r}
-#| label: summarize-area-assessment
-summary(res_sim_area)
-```
-
-In this example, the performance of models $M_T$​ and $M_C$​ is comparable
-across all considered indicators. This similarity arises for the same
-reasons previously discussed examining the quality of prevalence surface
-predictions.
-
 ## Theory {#sec-theory-prediction}
 
-### Expression of the predictive distribution for a linear geostatistical model {#sec-pred-distr-theory}
+### The predictive distribution of a linear geostatistical model {#sec-pred-distr-theory}
 
-In this section, we consider the simple case of a linear geostatistical
-model with a single observation per location.
+We derive the predictive distribution for the linear geostatistical model with one observation at each location,
+$$
+Y_i = d(x_i)^\top\beta + S(x_i) + Z_i, \quad i = 1, \ldots, n,
+$$
+where $S(x)$ is a stationary Gaussian process with mean zero, variance $\sigma^2$ and Matérn correlation function $\rho(u)$, with $u$ the distance between two locations, and the $Z_i$ are mutually independent Gaussian variables with mean zero and variance $\tau^2$, the nugget.
+Let $Y = (Y_1, \ldots, Y_n)^\top$, let $D$ be the matrix with rows $d(x_i)^\top$, and let $R$ be the $n \times n$ matrix with entries $\rho(\|x_i - x_j\|)$.
+Then $Y$ has a multivariate Gaussian distribution with mean $D\beta$ and covariance matrix $\Sigma = \sigma^2 R + \tau^2 I$, where $I$ is the identity matrix.
 
-Let $Y = (Y_1, \ldots, Y_n)^\top$ be the vector of data associated with
-spatial locations $x_1, \ldots, x_n$. The model assumes that:
+Consider first the linear target $T(x) = d(x)^\top\beta + S(x)$ at the prediction locations $\tilde x_1, \ldots, \tilde x_q$, and write $T^* = \{T(\tilde x_1), \ldots, T(\tilde x_q)\}^\top$.
+The target leaves out the nugget, because it describes the surface rather than a new measurement.
+Let $D^*$ be the matrix with rows $d(\tilde x_k)^\top$, let $V$ be the $q \times q$ covariance matrix of $S$ at the prediction locations, with entries $\sigma^2\rho(\|\tilde x_k - \tilde x_l\|)$, and let $C$ be the $q \times n$ matrix of the covariances between $S$ at the prediction locations and $Y$, with entries $\sigma^2\rho(\|\tilde x_k - x_i\|)$.
+Since $T^*$ and $Y$ are jointly Gaussian, the predictive distribution $[T^* \mid y]$ is multivariate Gaussian, with mean and covariance matrix
+$$
+\mu^* = D^*\beta + C\Sigma^{-1}(y - D\beta), \qquad \Sigma^* = V - C\Sigma^{-1}C^\top.
+$$ {#eq-kriging}
+The predictive mean adds to the covariate effects a weighted sum of the residuals of the data, with weights that are typically larger for observations close to the prediction location.
+Far from the data, $C$ is close to zero, so $\mu^*$ returns to $D^*\beta$ and $\Sigma^*$ to $V$, which is the behaviour described in @sec-extrapolation.
+There, the share of the spatial variance that the data leave unexplained, @eq-spatial-unexplained, is exactly a diagonal element of $\Sigma^*$ divided by $\sigma^2$ when $W = \tau^2 I$.
+The predictive covariance depends on the locations and the parameters, but not on the observed values.
+In practice, we replace $\beta$, $\sigma^2$, $\phi$ and $\tau^2$ by their estimates, which is the plug-in approach that RiskMap uses by default (@sec-pred-parameter-uncertainty).
 
-\begin{equation}
-Y_i = d(x_i)^\top {\beta} + S(x_i) + Z_i, \quad i = 1, \ldots, n,
-\end{equation}
+The diagonal of $\Sigma^*$ gives the predictive variance at each location, which is all that marginal prediction needs.
+A joint draw of $T^*$ is $\mu^* + Lz$, where $L$ is a matrix with $LL^\top = \Sigma^*$, such as its Cholesky factor, and $z$ is a vector of $q$ independent standard Gaussian variables.
+The number of operations needed to compute $L$ grows with $q^3$, which is why joint prediction over a fine grid is more demanding than marginal prediction.
 
-where $d(x_i)$ is a vector of covariates at location $x_i$, ${\beta}$ is
-a vector of regression coefficients, $S(x)$ is a stationary Gaussian
-process with mean zero and Matern correlation function $\rho(u)$ (where
-$u$ is the distance between locations), and
-$Z_i \sim \mathcal{N}(0, \tau^2)$ represents independent measurement
-errors (nugget effect).
+Most targets are not linear in $S(x)$.
+Prevalence, the indicator that prevalence exceeds a threshold and the average of prevalence over an area are all functions $Q = g(T^*)$ of the linear target, and their predictive distributions are approximated by Monte Carlo.
+We draw $T^*_{(1)}, \ldots, T^*_{(B)}$ from $[T^* \mid y]$, compute $Q_{(j)} = g(T^*_{(j)})$ for each draw, and estimate
+$$
+E[Q \mid y] \approx \bar Q = \frac{1}{B}\sum_{j=1}^B Q_{(j)}, \qquad \text{Var}[Q \mid y] \approx \frac{1}{B-1}\sum_{j=1}^B \left(Q_{(j)} - \bar Q\right)^2.
+$$
+Quantiles and exceedance probabilities are estimated in the same way from the empirical distribution of the $Q_{(j)}$, with a Monte Carlo error that is proportional to $1/\sqrt{B}$.
 
-We first consider the simple case of a linear target, hence
-$T(x) = d(x)^\top {\beta} + S(x)$. The goal is to predict the unobserved
-process $T^* = (T_{n+1}, \ldots, T_{n+q})^\top$ at new locations
-$x_{n+1}, \ldots, x_{n+q}$. The predictive distribution of $T^*$,
-conditional on the observed data $Y$, follows a multivariate Gaussian
-distribution:
+For binomial and Poisson models, $[S \mid y]$ is not Gaussian and has no closed form.
+RiskMap therefore draws the values of $S$ at the sampled locations given the data by Markov chain Monte Carlo, with the Langevin algorithm of @sec-mcmc-mala.
+Given these values, $S$ at the prediction locations is Gaussian, with the mean and covariance matrix of @eq-kriging after removing the covariate effects, replacing $y - D\beta$ by the drawn values of $S$ and replacing $\Sigma$ by $\sigma^2 R$.
+Each draw of the Markov chain then gives one draw of the surface at the prediction locations.
+Chapter 6 of @diggle2007book gives more details.
 
-\begin{equation}
-T^* | Y \sim \mathcal{N}(\mu^*, \Sigma^*),
-\end{equation}
+### Proper scoring rules {#sec-scoring-theory}
 
-where the conditional mean and covariance are given by:
+A scoring rule $G(F, y)$ assigns a number to a predictive distribution $F$ and an observed outcome $y$.
+As in @sec-cv-scores, we orient scores so that lower values are better.
+If the outcome has distribution $F^*$, the expected score of a forecast $F$ is $E_{Y \sim F^*}[G(F, Y)]$, and the rule is *proper* if no forecast has a lower expected score than the true distribution,
+$$
+E_{Y \sim F^*}[G(F^*, Y)] \leq E_{Y \sim F^*}[G(F, Y)] \quad \text{for every } F.
+$$
+It is *strictly proper* if equality holds only when $F = F^*$.
+A forecaster who is assessed with a proper scoring rule therefore cannot expect a better score by reporting anything other than what they believe.
 
-\begin{align}
-\mu^* &= D^* {\beta} + C \Sigma^{-1} (Y - D {\beta}), \\
-{\Sigma}^* &= V - C \Sigma^{-1} C^\top.
-\end{align}
+Several proper scoring rules are in common use [@gneiting2007jasa].
 
-Here, $D^*$ is the design matrix for the prediction locations, $C$ is
-the cross-covariance matrix between $T^*$ and $Y$, $\Sigma$ is the
-covariance matrix of $Y$, and $V$ is the covariance matrix of $T^*$.
-Using a multivariate Gaussian distribution with mean $\mu^*$ and
-covariance matrix $\Sigma^*$, we are now able to predict $T^*$ and
-obtain summaries of uncertainties.
+- The *logarithmic score* is $G_{\log}(F, y) = -\log f(y)$, where $f$ is the density or probability function of $F$.
+  It depends only on the probability given to the observed outcome, and it penalises heavily an outcome to which the forecast gave a very low probability, so it is sensitive to the tails.
+- The *Brier score* is $G_{\text{Brier}}(p, y) = (p - y)^2$ for a probability $p$ given to a binary outcome $y$, which is 0 or 1.
+  For a binary outcome it is equal to the CRPS.
+- The CRPS of @sec-cv-scores can also be written as $\text{CRPS}(F, y) = E_{X \sim F}|X - y| - \frac{1}{2}E_{X, X' \sim F}|X - X'|$, where $X$ and $X'$ are independent draws from $F$.
+  The first term rewards forecasts that are close to the outcome, and the second rewards forecasts that are no more spread out than needed.
+- The *energy score* extends this form to a vector of outcomes, $G_{\text{energy}}(F, y) = E_{X \sim F}\|X - y\| - \frac{1}{2}E_{X, X' \sim F}\|X - X'\|$, with $\|\cdot\|$ the Euclidean norm.
+  It scores the joint predictive distribution of several locations at once, and so it is sensitive to the dependence between them, which the scores of single locations ignore.
 
-For non-linear prediction targets, i.e. targets that involve non-linear
-transformations of the spatial process $S(x)$, say $W(T^*)$, Monte Carlo
-methods can be employed. More specifically, we generate samples
-$T_{(j)}^*$, for $j=1,\ldots,B$ from the predictive distribution
-$T^* | Y$ using the multivariate Gaussian distribution with mean
-$\boldsymbol{\mu}^*$ and covariance $\boldsymbol{\Sigma}^*$. For each
-sample $T^{*}_{(j)}$, the non-linear transformation
-$W(T^{*}_{(j)} = W^{*}_{(j)}$ of interest is then computed. The
-predictive summary statistics, such as the mean, variance, or quantiles
-of $W(T^*)$, are then estimated by averaging over the simulated samples,
-e.g.
+Propriety is a property of expected scores.
+With a finite number of observations, a wrong model can have a lower average score than the true one by chance, especially when the observations are few or noisy.
+A model whose parameters are poorly estimated can also predict worse than a simpler, wrong model, because the errors of estimation add to its predictive uncertainty, which is a form of the trade-off between bias and variance.
+This is why differences between average scores are judged against their standard errors, as in @sec-cv-scores.
 
-\begin{align}
-E[W(T^*) | Y] &\approx  \frac{1}{B} \sum_{J=1}^B W^{*}_{(j)}), \\
-\text{Var}[W(T^*) | Y] &\approx \frac{1}{B-1} \sum_{j=1}^B \left( W^{*}_{(j)} - E[W(T^*)] \right)^2.
-\end{align}
-
-For more detailed explanations on this we refer you to Chapter 6 of
-@diggle2007book.
-
-### A brief overview of scoring rules
-
-We now provide an overview of the theoretical framework of *scoring
-rules*, of which the continuous ranked probability score (CRPS) and its
-scaled variant (SCRPS), previously presented, are an example. Scoring
-rules are a tool used in the evaluation of probabilistic forecasts. As
-shown for CRPS and SCRPS, scoring rules are designed to measure how well
-a predictive distribution aligns with observed outcomes, balancing both
-*calibration* and *sharpness*.
-
-In general, a scoring rule is a function $G(F, y)$ that assigns a
-numerical score to a predictive distribution $F$ and an observed outcome
-$y$. Lower scores typically indicate better predictive performance, as
-they reflect a closer match between the predicted distribution and the
-observed value.
-
-A central concept in the theory of scoring rules is that of *proper
-scoring rules*. A scoring rule is said to be *proper* if it favours
-honest predictions or, in other words, if the expected score is
-minimized when the predictive distribution $F$ matches the true
-data-generating distribution $F^*$. More formally, a scoring rule $G$ is
-proper if, for all distributions $F$ and $F^*$, we have:
-$$E_{Y \sim F^*}[G(F^*, Y)] \leq E_{Y \sim F^*}[G(F, Y)],$$
-with equality if and only if $F = F^*$ when the rule is *strictly
-proper*. This property is crucial because it ensures that forecasters
-cannot improve their scores by manipulating their predictions to deviate
-from their true beliefs.
-
-Proper scoring rules encourage the selection of models that yield
-predictions that are both well-calibrated (reflecting the true
-distribution of outcomes) and sharp (concentrated around likely values).
-However, this does not imply that predictions from the (unknown) true
-model $F^*$ will always be favoured in practice, when dealing with
-finite samples. In other words, even if two scoring rules are proper,
-this does not guarantee that the true data-generating model will always
-achieve a lower score compared to a misspecified model in finite
-samples. *Sample variability* can in fact lead to the selection of a
-misspecified model by chance, especially when the sample size is small
-or the data are noisy. *Model complexity* is another important factor.
-If the true model $F^*$ is highly parameterised and the sample size is
-insufficient to estimate its parameters accurately, it may perform
-poorly in predictive tasks due to overfitting or parameter estimation
-error. In contrast, a simpler misspecified model, despite not capturing
-the full complexity of the data-generating process, might generalize
-better in such scenarios. This is related to the bias-variance
-trade-off, where a model with higher bias (due to misspecification) can
-still achieve lower overall predictive error if it has substantially
-lower variance.
-
-The CRPS and SCRPS are examples of a strictly proper scoring rule for
-continuous outcomes. Other scoring rules are the following:
-
-- *Logarithmic Score (or Log Score):* For a predictive density $f(y)$,
-  the log score is defined as:
-  $$G_{\text{log}}(f, y) = -\log f(y).$$
-  This rule heavily penalizes low-probability predictions for observed
-  outcomes, making it sensitive to the tails of the predictive
-  distribution.
-
-- *Brier Score:* For binary outcomes, the Brier score measures the mean
-  squared difference between the predicted probability $p$ of an event
-  and the actual outcome $y \in \{0, 1\}$:
-  $$G_{\text{Brier}}(p, y) = (p - y)^2.$$
-  The Brier score is both proper and easy to interpret, with connections
-  to mean squared error in classical regression.
-
-- *Energy Score:* A generalization of the CRPS to multivariate outcomes,
-  the energy score for a predictive distribution $F$ and observation $y$
-  is given by:
-  $$G_{\text{energy}}(F, y) = E_{X, X' \sim F}[\|X - X'\|] - 2 E_{X \sim F}[\|X - y\|],$$
-  where $\|\cdot\|$ denotes a norm, typically the Euclidean norm. The
-  energy score is particularly useful for evaluating spatial or
-  multivariate forecasts.
-
-Many proper scoring rules, including the CRPS, can be decomposed into
-components that separately capture calibration and sharpness. This
-decomposition helps to understand the different aspects of predictive
-performance. Specifically, the expected score can often be expressed as:
-$$E[G(F, Y)] = \underbrace{\text{Uncertainty}}_{\text{inherent in data}} - \underbrace{\text{Resolution}}_{\text{sharpness of predictions}} + \underbrace{\text{Reliability}}_{\text{calibration error}},$$
-where: - *Uncertainty* represents the inherent variability in the data,
-independent of the model. - *Resolution* quantifies the model’s ability
-to produce sharp, confident forecasts. - *Reliability* (or calibration
-error) measures the degree to which the forecast probabilities align
-with observed frequencies.
-
-This decomposition highlights an important trade-off: improving
-sharpness without compromising calibration is the hallmark of a good
-probabilistic model. A model that produces overly sharp forecasts may
-suffer from poor calibration, while a model that is perfectly calibrated
-but overly diffuse lacks resolution.
-
-As we have shown in this chapter, scoring rules are particularly
-appropriate in cross-validation frameworks, where the goal is to
-evaluate how well a model predicts future data realizations. When
-instead conducting simulation studies, we generate data from a known
-simulated true surface which becomes our benchmark. Hence, in simulation
-studies, we do not perform cross-validation but, for a given simulation,
-we compare the model predictions against the true surface. In such
-cases, scoring rules are not used because they are designed to assess
-predictive performance based on observed data, where both calibration
-and sharpness are critical considerations. Hence, in simulation studies,
-prediction performance metrics, such as bias, mean squared error (MSE),
-or other distance-based metrics that directly quantify the deviation
-from the known truth can be used to quantify the predictive performance
-of a model.
-
-For a more detailed explanation of scoring rules, @gneiting2007 is a
-recommended read.
+The average Brier score of many forecasts can be split into three terms, which show how calibration and sharpness contribute to it.
+Group the forecasts by the probability that they give.
+*Reliability* measures how far the observed frequency of the event in each group is from the probability given, and it is zero for calibrated forecasts.
+*Resolution* measures how much these observed frequencies differ from the overall frequency of the event, and it rewards forecasts that separate occasions with different outcomes.
+*Uncertainty* is the variance of the outcome itself, which no forecast can change.
+The average score is the uncertainty minus the resolution plus the reliability.
+A forecast that always gives the overall frequency is calibrated but has no resolution, which is why calibration alone does not choose between models.
+Similar decompositions exist for the CRPS.
+@gneiting2007jasa give a fuller account of scoring rules, and @gneiting2007 of calibration and sharpness.
 
 ## Summary
 
-In this chapter, we have demonstrated how geostatistical models can be
-used to draw predictive inference for targets that are spatially
-continuous (e.g., a prevalence surface within a study region) and
-aggregated at the areal level (e.g., the average disease prevalence in a
-district). The fundamental concept underpinning geostatistical
-prediction is that of the **predictive distribution**, which we define
-as the distribution of the target $T(x)$ conditioned on the data $y$.
-This distribution is the key element that enables the derivation and
-computation of point predictions, predictive intervals and the
-probability that the target falls within a pre-specified interval or
-above/below a given threshold.
+This chapter has shown how geostatistical models are used to predict targets that are spatially continuous, such as a prevalence surface, and targets that are defined over areas, such as the average prevalence in a district or the number of people affected.
+The central concept is the **predictive distribution** of a target given the data, $[T(x) \mid y]$, from which we calculate point predictions, prediction intervals and the probabilities that a threshold is exceeded.
+RiskMap approximates it with Monte Carlo draws of the spatial process.
+Marginal draws are enough for summaries at single locations, whereas targets that combine several locations, such as averages and totals over areas, need joint draws, and the target must be calculated in each draw before the draws are summarised.
 
-To assess a geostatistical model and its predictions, we have
-considered three complementary approaches, **predictive checks**,
-**cross-validation** and **simulation studies** (@fig-validation-frame).
+By default, the parameters are fixed at their estimates.
+Propagating their uncertainty widens the prediction intervals, most where the covariates lie beyond the values in the data, and the extrapolation diagnostics show where a map rests on the covariate trend rather than on nearby data.
+Exceedance probabilities support decisions such as where to deliver mass drug administration, and adding the probabilities of error over the areas of each class gives the expected number of wrongly classified areas.
 
-A predictive check asks whether the fitted model could have produced
-features of the observed data. In the cross-validation framework, the concepts of **calibration** and
-**sharpness** are introduced to evaluate the quality of spatial
-predictions. Calibration refers to the agreement between the predicted
-probability of an event occurring and its actual observed frequency.
-Sharpness, on the other hand, quantifies the concentration of the
-predictive distribution around its point estimate. However, sharper
-predictions are not necessarily better; they must be well-calibrated to
-be meaningful. Thus, it is appropriate to discuss sharpness only in the
-context of well calibrated models. Cross-validation should refit the
-parameters when models are compared by their scores, and hold out test locations that are about as far from the
-training data as the prediction locations are from the data.
+To assess a model and its predictions with the observed data, we have used two complementary approaches (@fig-validation-frame).
+A **simulation check** asks whether the fitted model could have produced features of the data, and so checks the model.
+**Cross-validation** asks how well the model predicts data that it has not seen, and so checks the predictions.
+Its test locations should be about as far from the training data as the prediction locations are from the data, and the parameters should be estimated again in each training set when models are compared by their scores.
+**Calibration** is the agreement between the predictive distributions and the observations, which we checked with the AnPIT curve, its band and the limit of its area.
+**Sharpness** is how concentrated the predictive distributions are, and the sharpest predictions among those that are calibrated are the most useful.
+Proper scoring rules, such as the CRPS and the SCRPS, reward calibration and sharpness together.
+Checks of single locations can miss what matters for areas, so predictions for areas should also be checked for areas, by calculating the features of a simulation check from the areas and by pooling the held-out outcomes of each area in cross-validation.
+@tbl-summary-pp-diag summarises these tools.
 
-A simulation study, unlike cross-validation, allows us to assess the
-ability of our model to predict an entire spatial surface within a study
-area or a predictive target defined over spatial units (e.g., districts)
-that make up the study area. This is possible because, in a simulation
-study, we can generate data from a **true model** and then evaluate the
-quality of inferences from **candidate models** on the simulated
-surface. The way we summarize predictive performance in a simulation
-study depends on the objective. If the goal is to assess how closely our
-point predictions align with the true surface, we can use metrics such
-as the mean squared error (@eq-mse), averaged over the grid used to
-approximate the surface. Conversely, if the objective is to evaluate
-classification performance by categorizing spatial units into predefined
-health outcome categories, we can use sensitivity, specificity, negative
-predictive value, and positive predictive value. The choice of metric
-depends on whether the priority is minimizing errors in detecting true
-positives or true negatives (sensitivity and specificity), or ensuring
-that the spatial units classified as positive or negative are truly so
-(positive predictive value and negative predictive value). A summary of
-the metrics considered in this chapter is given in @tbl-summary-pp-diag.
+| Tool | What it assesses | RiskMap functions |
+|---------------------|---------------------|---------------------|
+| Features of datasets simulated from the fitted model | Whether the model could have produced the data | `assess_fit()`, `plot_simulation_check()` |
+| AnPIT curve, with its band and the limit of its area | Calibration | `assess_prediction()`, `plot_cross_validation()` |
+| Prediction intervals of held-out outcomes | Calibration and sharpness, for single outcomes or for areas | `assess_prediction()`, `plot_cross_validation()` |
+| Continuous ranked probability score (CRPS) | Calibration and sharpness, in the units of the outcome | `assess_prediction()`, `summary()` |
+| Scaled CRPS (SCRPS) | Calibration and sharpness, with similar weight for every observation | `assess_prediction()`, `summary()` |
 
-| Diagnostic/Metric | Performance characteristic | Recommended use in |
-|------------------------------|----------------------|--------------------|
-| Bias | Accuracy | Simulation |
-| Continuous ranked probability score (CRPS) | Calibration and sharpness | Cross-validation |
-| Coverage probability | Calibration | Cross-validation and simulation |
-| Mean square error | Accuracy | Simulation |
-| Nonrandomized probability integral transform (PIT) | Calibration | Cross-validation |
-| Scaled CRPS | Calibration and sharpness | Cross-validation |
-
-: Summary of the different diagnostic tools and metrics, that are used
-to assess the predictive performance of a geostatistical model using
-both cross-validation and simulation-based approaches. {#tbl-summary-pp-diag}
+: Tools used in this chapter to assess a geostatistical model and its predictions with the observed data. {#tbl-summary-pp-diag}
 
 ## FAQs
 
-- *What should be the spatial resolution of the grid used for
-  prediction?*
+- *What spatial resolution should the prediction grid have?*
 
-The choice of spatial resolution for the prediction grid involves a
-trade-off between computational efficiency and the ability to capture
-spatial correlation. Higher spatial resolution provides more detailed
-predictions but increases computational demands. A reasonable approach
-is to ensure that the distance between adjacent grid pixels is small
-enough to maintain a high spatial correlation. For instance, selecting a
-resolution where the correlation between neighboring pixels is at least
-0.95 can be a useful guideline. However, this threshold is somewhat
-arbitrary, similar to the convention of using 0.95 in confidence
-intervals. Ultimately, the resolution should be chosen based on the
-spatial scale of variation in the data, while avoiding excessive
-computational burden.
+The grid should be fine enough that the surface changes little between neighbouring cells, which means a spacing that is small compared with the practical range of the spatial correlation.
+For areal targets, it should also follow the boundaries of the areas and the variation of the weights, such as population, within them.
+Finer grids cost more, especially for joint prediction, whose cost grows quickly with the number of locations (@sec-pred-distr-theory).
+A practical check is to predict the targets of interest on the chosen grid and on one with half its spacing, and to keep the coarser grid if the summaries that matter change little.
 
-- *I have covariates with different spatial resolutions. Which spatial
-  resolution should I use?*
+- *My covariates have different spatial resolutions. Which resolution should I use?*
 
-Two main approaches can be considered for handling covariates at
-different spatial resolutions in geostatistical analysis. The first
-involves aggregating all covariates to the coarsest resolution, ensuring
-consistency and avoiding artificial detail. This prevents
-high-resolution predictions based on low-resolution data but may
-sacrifice fine-scale spatial variation. The second approach
-disaggregates covariates to the finest resolution, enabling
-higher-detail predictions but risking false precision and artifacts if
-the data do not support such resolution. To assess the impact on
-inferences, one might apply both approaches and evaluate how they
-influence the final results.
+One option is to aggregate all the covariates to the coarsest resolution, which avoids detail that the data cannot support but loses variation at finer scales.
+The other is to bring all of them to the finest resolution, which keeps that variation but can suggest more precision than the coarser covariates have.
+Whichever option we choose, the covariates at the prediction locations must be computed in the same way as those of the data, as we did for the distance to the coast in @sec-pred-samples.
+When the choice matters, fitting and predicting with both options shows how much the results depend on it.
 
-- *My prediction map looks like noise. What could be the error?*
+- *My prediction map looks like noise. What could be wrong?*
 
-The prediction map appearing noisy could be due to several factors.
-First, one should verify that the spatial grid was created correctly by
-plotting it alongside the original data to ensure alignment and
-consistency. Second, the spatial correlation in the data might be very
-small relative to the resolution of the grid, causing the model to
-struggle with capturing meaningful patterns. To address this, increasing
-the spatial resolution of the grid may help, as finer resolution can
-better capture the underlying spatial structure.
+First, map the prediction grid and the covariates together with the data, and look for covariate values that are missing, misaligned or in the wrong coordinate reference system.
+Covariates that vary at a fine scale, such as elevation from a high-resolution raster, pass their detail directly to the map, and mapping the fixed effects and the predictive mean of $S(x)$ separately, as in @fig-lb-components, shows which part of the map is noisy.
+A short estimated scale of spatial correlation, compared with the distances between the sampled locations, also gives patches around single locations with little smoothing between them, as in @fig-mosq-map.
+The map then reflects what the data can say, and its prediction intervals are wide between the locations.
 
-- *The main goal of my analysis is to carry out predictions of the main
-  outcome. However, can I also use the model to draw inferences on the
-  association between the outcome and the covariates that I have
-  included in the model?*
+- *Can I use a model built for prediction to make inferences about the effects of the covariates?*
 
-The model developed for prediction, in theory, should not be primarily
-used to draw inferences on the regression relationships between the
-outcome and covariates. Understanding regression relationships and
-making predictions are distinct goals that often require different
-modeling approaches. While it is possible to interpret the estimated
-regression coefficients, caution is necessary, as these associations are
-not causative. Predictive models are optimized for accuracy in
-predicting th outcome rather than for identifying or explaining
-underlying relationships, so any inferences drawn should be treated as
-exploratory rather than definitive. An recommended reading on this topic
-is @shmueli2010.
+Only with caution.
+A model built for prediction includes the covariates that help to predict, which need not be those required to estimate the effect of any one of them, and its coefficients describe associations rather than causal effects.
+Adding $S(x)$ can also change the estimated coefficients, because the spatial effect and a smooth covariate can explain the same variation.
+Inferences about the covariates from such a model should therefore be treated as exploratory [@shmueli2010].
 
-- *In my model I have some covariates that are attached to the
-  individual (e.g. age, gender, occupation, etc.). How do I specify them
-  when doing prediction?*
+- *Some of my covariates describe individuals, such as age or sex. How do I use them for prediction?*
 
-The answer to this question is given in @sec-non-spar-covariates.
+The predictions then depend on the values given to these covariates.
+We can fix them at a value of interest, as we did for age 15 in @sec-non-spar-covariates, or standardise the predictions to the distribution of the covariates in a reference population with the `standardise` argument of `predict()`.
+
+- *When should I propagate the uncertainty in the parameters?*
+
+It matters most when the data say little about the parameters, and when we predict at covariate values beyond those of the data.
+In the Liberia example, it widened the prediction intervals everywhere, and most closer to the sea than the nearest surveyed village (@sec-pred-parameter-uncertainty).
+It cannot make up for a model that is wrong, which the checks of @sec-compare-pp address.
+
+- *My model passes the simulation check. Can I trust its predictions?*
+
+Not on that basis alone.
+The parameters are estimated from the same data, so the simulated datasets resemble the observed one, and a check has power only for the features that it looks at.
+Cross-validation, with test sets that match the prediction task, checks the predictions themselves (@sec-split-data).
 
 ## Review questions
 
-- What are the steps that needs to taken when performing spatial
-  prediction?
-- Define the predictive distribution of a predictive target and explain
-  how this is used to answer a research question.
-- Distinguish between spatially continuous and areal-level targets,
-  giving at least two examples for each.
-- Explain the difference between marginal and joint predictions, and for
-  which targets each can be used.
-- Define predictive performance in terms of calibration and sharpness.
-- Explain how calibration can be assessed using graphical tools, by
-  distinguishing between continuous and count outcomes.
-- Give examples of metrics that can be used to evaluate calibration and
-  sharpness.
-- Explain how simulation studies can be carried to assess the predictive
-  performance of geostatistical models and how this differ from
-  cross-validation.
+- What steps are needed to carry out spatial prediction, starting from the definition of the predictive target?
+- Define the predictive distribution of a target, and explain how its mean, a prediction interval and an exceedance probability answer different questions.
+- Distinguish between spatially continuous and areal-level targets, giving at least two examples of each.
+- Explain the difference between marginal and joint prediction, which targets need each, and why the target must be calculated in each draw before the draws are summarised.
+- What changes when the uncertainty in the parameters is propagated to the predictions, and where does it matter most?
+- How can we tell where a map extrapolates, and what are the two kinds of extrapolation?
+- How do exceedance probabilities lead to a classification of areas, and how can we calculate the expected number of wrongly classified areas?
+- What does a simulation check ask, how does it differ from a posterior predictive check, and why can a model pass it without predicting well?
+- How should the test sets of a cross-validation be chosen, and how does the choice depend on the prediction task?
+- Define calibration and sharpness, and explain how the AnPIT curve, its band and the limit of its area check calibration for counts.
+- Why should the parameters be estimated again in each training set when models are compared by their scores?
+- Why should predictions for areas be checked for the areas themselves, and why must their outcomes be predicted jointly?
 
 ## Exercises
 
-1.  Using the code from @sec-compare-pp, redraw the plot of @fig-anpit
-    by choosing different values for the dispersion parameter of the
-    Negative Binomial distribution. What happens when $\alpha$ is close
-    to 0 and why?
+1.  Using the code of @sec-anpit, redraw @fig-anpit with other values of the dispersion parameter $\alpha$ of the negative binomial distribution.
+    What happens when $\alpha$ is close to 0, and why?
 
-2.  Consider the example in @sec-liberia-anpit. Fit a further model, which
-    extends $M_1$ by adding a nugget effect, hence
-    $$\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_{1}\log\{e(x_i)\} + S(x_i) + Z_i.$$
-    Check it with `assess_fit()` as in @sec-predictive-check. Do the
-    distribution of prevalence and the variogram of its residuals lie
-    inside their envelopes, and can the nugget account for the coastal
-    villages? Then apply `assess_prediction()` with `refit = TRUE` to
-    $M_0$, $M_1$, $M_2$ and the model with a nugget at once, so that
-    they share the test sets. Is the
-    area of its AnPIT curve below its limit, and does it predict
-    better than $M_1$? Relate your answers to the estimate of the
-    nugget variance in @sec-liberia-nugget. Finally, check
-    `fit_without_low` of @sec-predictive-check with `assess_fit()`.
-    Do the distribution of prevalence and the variogram of its
-    residuals now lie inside their envelopes?
+2.  Consider the example in @sec-liberia-anpit, and fit a further model that extends $M_1$ with a nugget effect,
+    $$\log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_0 + \beta_{1}\log\{d(x_i)\} + S(x_i) + Z_i.$$
+    Check it with `assess_fit()` as in @sec-simulation-check.
+    Do the distribution of prevalence and the variogram of its residuals lie inside their envelopes, and can the nugget account for the coastal villages?
+    Then apply `assess_prediction()` with `refit = TRUE` to $M_0$, $M_1$, $M_2$ and the model with a nugget at once, so that they share the test sets.
+    Is the area of its AnPIT curve below its limit, and does it predict better than $M_1$?
+    Relate your answers to the estimate of the nugget variance in @sec-liberia-nugget.
+    Finally, check `fit_without_low` of @sec-simulation-check with `assess_fit()`.
+    Do the distribution of prevalence and the variogram of its residuals now lie inside their envelopes?
 
-3.  In the analysis of the *Anopheles gambiae* mosquitoes data, consider
-    two models. One that uses elevation, with linear predictor
-    $$M_1\: : \: \log\{\lambda(x_i)\} = \beta_0 + \beta_1 e(x_i) + S(x_i)$$
-    where $e(x)$ is the elevation in meters at location $x$ and $S(x_i)$
-    is a stationary and isotropic Gaussian process with variance
-    $\sigma^2$ and exponential correlation function
-    $\rho(u) = \exp\{-u/\phi\}, \phi>0$. Consider also an intercept only
-    model
-    $$M_0\: : \: \log\{\lambda(x_i)\} = \beta_0 +  S(x_i).$$
-    After fitting both models to the data, assess if they are well
-    calibrated models using the average nonrandomized probability
-    integral transform (AnPIT). Assuming both models are
-    well-calibrated, compare the predictive performance using continuous
-    ranked probability score (CRPS) and the scaled CRPS. In doing this,
-    use different test sets from `create_test_sets()`, as illustrated in
-    @sec-split-data, and assess if and how the adopted approach to split
-    the data affects the results.
+3.  For the *Anopheles gambiae* data, consider a model with elevation,
+    $$M_1: \log\{\lambda(x_i)\} = \beta_0 + \beta_1 e(x_i) + S(x_i),$$
+    where $e(x)$ is the elevation in metres at location $x$ and $S(x)$ is a stationary and isotropic Gaussian process with variance $\sigma^2$ and exponential correlation function $\rho(u) = \exp\{-u/\phi\}$, and a model with an intercept only,
+    $$M_0: \log\{\lambda(x_i)\} = \beta_0 + S(x_i).$$
+    After fitting both models, check their calibration with the AnPIT curves, and compare their predictions with the CRPS and the SCRPS.
+    Use different test sets from `create_test_sets()`, as in @sec-split-data, and assess whether and how the conclusions depend on how the data are split.
 
-4.  Consider the Liberia dataset on river blindness. Carry out a
-    simulation study where the objective is to assess the impact of
-    mispecifying non-linear relationships between elevation and
-    prevalence. Consider @eq-true-model-lib as the true model and a
-    model that specifies the relationship as linear on the logit scale
-    as the candidate model, hence $$M_{C}: \:
-    \log\left\{\frac{p(x_i)}{1-p(x_i)}\right\} = \beta_{0} + \beta_{1}e(x_i) + S(x_i).$$
-    Carry out 200 iterations in the simulation and define a suitable
-    metric of predictive performance to compare the two models. Provide
-    a clear answer on the impact of assuming a linear relationship with
-    elevation when this is not valid.
+4.  In @sec-liberia-prediction-2, the counties were classified with cut-offs of 0.2 and 0.8 for the probability that their adult prevalence exceeds 20%.
+    Compute the expected number of wrongly classified counties in each class, and the number of uncertain counties, with cut-offs of 0.1 and 0.9 instead.
+    How do these numbers change, and what does this tell you about the choice of the cut-offs?
+
+5.  In @sec-cv-areas, half of the villages of each county were held out.
+    Repeat the cross-validation of $M_1$ with `fraction = 0.25` and `fraction = 0.75`, keeping the parameters fixed to save time, which is enough to check the calibration of one model (@sec-cv-refit).
+    How does the percentage of test sets whose pooled prevalence lies within the 90% interval change, and which counties are outside it most often?
+
+6.  Add the standard deviation of the pooled prevalence of the counties to `describe_counties()` in @sec-cv-areas, and repeat the simulation check.
+    Do the three models reproduce it?
+    Explain why the simulated values of $M_0$ are so much more spread out than those of $M_1$, and what this means for how informative the check is about $M_0$.

@@ -117,7 +117,7 @@ liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
 
 ## --- 6a. Main Binomial geostatistical model (no nugget), used
 ##         throughout Sec. "Example: river-blindness in Liberia"
-fit_liberia <- glgpm(npos ~ log(elevation) + gp(),
+fit_liberia <- glgpm(npos ~ log(coast_km) + gp(),
                      denominator = ntest, data = liberia,
                      distance_crs = 32629,
                      seed = 2026,
@@ -132,7 +132,7 @@ saveRDS(fit_liberia, file = "data/fit_Liberia.rds")
 start_liberia <- coef(fit_liberia)
 start_liberia$tau2 <- 0.1
 
-fit_liberia_nugget <- glgpm(npos ~ log(elevation) + gp(nugget = TRUE),
+fit_liberia_nugget <- glgpm(npos ~ log(coast_km) + gp(nugget = TRUE),
                             denominator = ntest, data = liberia,
                             distance_crs = 32629,
                             start_pars = start_liberia,
