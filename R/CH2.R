@@ -30,6 +30,21 @@ attr(liberia_admin1, "retrieved_on") <- Sys.Date()
 saveRDS(liberia_admin0, "data/lbr_adm0_geoboundaries.rds")
 saveRDS(liberia_admin1, "data/lbr_adm1_geoboundaries.rds")
 
+# Coastline of the world from Natural Earth --------------------------------
+# -> data/ne_10m_coastline.rds
+#
+# The 1:10 million coastline, in the public domain, downloaded as in the
+# chunk download-coastline of Chapter 2.
+
+library(rnaturalearth)
+
+coastline <- ne_download(scale = 10, type = "coastline",
+                         category = "physical",
+                         returnclass = "sf")
+attr(coastline, "retrieved_on") <- Sys.Date()
+
+saveRDS(coastline, "data/ne_10m_coastline.rds")
+
 # Liberia population from WorldPop ------------------------------------------
 # -> data/lbr_ppp_2014.tif
 #

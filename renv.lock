@@ -598,8 +598,8 @@
       "RemoteHost": "api.github.com",
       "RemoteUsername": "claudiofronterre",
       "RemoteRepo": "RiskMap",
-      "RemoteRef": "48f9241e643f98d10f122c99d1a9b1021dbf1cf6",
-      "RemoteSha": "48f9241e643f98d10f122c99d1a9b1021dbf1cf6"
+      "RemoteRef": "be64ed2eed6aa93e27f0c8ce088c2c2914a3fae2",
+      "RemoteSha": "be64ed2eed6aa93e27f0c8ce088c2c2914a3fae2"
     },
     "S7": {
       "Package": "S7",
@@ -2883,11 +2883,16 @@
     },
     "geobounds": {
       "Package": "geobounds",
-      "Version": "1.0.1",
-      "Source": "Repository",
-      "Priority": null,
+      "Version": "1.0.1.9000",
+      "Source": "GitHub",
+      "Title": "Download Administrative Boundary Data from 'geoBoundaries'",
+      "Authors@R": "c( person(\"Diego\", \"Hernangómez\", , \"diego.hernangomezherrero@gmail.com\", role = c(\"aut\", \"cre\", \"cph\"), comment = c(ORCID = \"0000-0001-8457-4658\")), person(\"William & Mary geoLab\", role = \"dtc\", comment = c(ROR = \"03hsf0573\", \"for the geoBoundaries project\")) )",
+      "Description": "Provides tools to download individual country boundaries and global composite boundaries from 'geoBoundaries' <https://www.geoboundaries.org/> across multiple administrative ('ADM') levels. Returns boundaries as 'sf' objects for mapping and spatial analysis. Runfola et al. (2020) <doi:10.1371/journal.pone.0231866> describe the underlying database.",
+      "License": "MIT + file LICENSE",
+      "URL": "https://dieghernan.github.io/geobounds/, https://github.com/dieghernan/geobounds",
+      "BugReports": "https://github.com/dieghernan/geobounds/issues",
       "Depends": [
-        "R (>= 4.1.0)"
+        "R (>= 4.2.0)"
       ],
       "Imports": [
         "cli",
@@ -2898,9 +2903,6 @@
         "tools",
         "utils"
       ],
-      "LinkingTo": [
-        null
-      ],
       "Suggests": [
         "ggplot2",
         "jsonlite",
@@ -2910,16 +2912,24 @@
         "tibble",
         "withr"
       ],
-      "Enhances": [
-        null
-      ],
-      "License": "MIT + file LICENSE",
-      "License_is_FOSS": null,
-      "License_restricts_use": null,
-      "OS_type": null,
-      "NeedsCompilation": "no",
-      "Repository": "CRAN",
-      "Type": "source"
+      "VignetteBuilder": "quarto",
+      "Config/Needs/website": "dieghernan/gitdevr, xfun, devtools, remotes, reactable",
+      "Config/roxygen2/markdown": "TRUE",
+      "Config/roxygen2/version": "8.1.1",
+      "Config/testthat/edition": "3",
+      "Config/testthat/parallel": "true",
+      "Copyright": "Package code is MIT licensed. See file COPYRIGHTS for data and figure attribution.",
+      "Encoding": "UTF-8",
+      "Language": "en-US",
+      "X-schema.org-keywords": "administrative-boundaries, api, geoboundaries, r, r-package, spatial-data, cran, cran-r",
+      "Author": "Diego Hernangómez [aut, cre, cph] (ORCID: <https://orcid.org/0000-0001-8457-4658>), William & Mary geoLab [dtc] (ROR: <https://ror.org/03hsf0573>, for the geoBoundaries project)",
+      "Maintainer": "Diego Hernangómez <diego.hernangomezherrero@gmail.com>",
+      "RemoteType": "github",
+      "RemoteHost": "api.github.com",
+      "RemoteUsername": "dieghernan",
+      "RemoteRepo": "geobounds",
+      "RemoteRef": "c693d1f5ae4ca410bee0274d20c2ed18491969b0",
+      "RemoteSha": "c693d1f5ae4ca410bee0274d20c2ed18491969b0"
     },
     "geojsonsf": {
       "Package": "geojsonsf",
