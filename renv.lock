@@ -598,8 +598,8 @@
       "RemoteHost": "api.github.com",
       "RemoteUsername": "claudiofronterre",
       "RemoteRepo": "RiskMap",
-      "RemoteRef": "587067240b231299ea4a4d79c3362c813ce7213b",
-      "RemoteSha": "587067240b231299ea4a4d79c3362c813ce7213b"
+      "RemoteRef": "be64ed2eed6aa93e27f0c8ce088c2c2914a3fae2",
+      "RemoteSha": "be64ed2eed6aa93e27f0c8ce088c2c2914a3fae2"
     },
     "S7": {
       "Package": "S7",
