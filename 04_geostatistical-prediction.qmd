@@ -975,7 +975,7 @@ We map the probabilities next to the classes given by `breaks`, so that readers 
 #| fig-width: 6
 #| fig-asp: 0.6
 #| out-width: "100%"
-#| fig-cap: "Probability that nodule prevalence among the adults of each county exceeds 20% (left), and the same probability in three classes (right), which are likely below (under 20%), uncertain (20% to 80%) and likely above (over 80%)."
+#| fig-cap: "Probability that nodule prevalence among the adults of each county exceeds 20% (left), and the same probability in three classes (right), which are likely below (up to 20%), uncertain (20% to 80%) and likely above (over 80%)."
 # Exceedance probabilities on a continuous scale and in classes
 probabilities <- plot_prediction(liberia_county_adults, aggregate = "mean",
                                  summaries = "exceedance")
@@ -999,7 +999,7 @@ name_list <- function(names) {
         names[length(names)])
 }
 likely_above <- name_list(county_names[county_rows$value > 0.8])
-uncertain <- name_list(county_names[county_rows$value >= 0.2 &
+uncertain <- name_list(county_names[county_rows$value > 0.2 &
                                       county_rows$value <= 0.8])
 ```
 
@@ -1018,7 +1018,8 @@ Adding these probabilities over the counties of a class gives the expected numbe
 # Probability that the adult prevalence of each county exceeds 20%,
 # with the classes of the map on the right
 county_classes <- liberia_county_adults$boundary_summary |>
-  filter(aggregate == "mean", summary == "exceedance") |>
+  filter(quantity == "response", aggregate == "mean",
+         summary == "exceedance") |>
   mutate(class = cut(value, breaks = c(0, 0.2, 0.8, 1),
                      labels = c("Likely below", "Uncertain",
                                 "Likely above"),
@@ -2108,6 +2109,8 @@ lowest_ci <- 100 * binom.test(lowest_positive, lowest_tested)$conf.int
 lowest_exceedance <- county_probability[[lowest_county]]
 lowest_coast <- ceiling(max(liberia$coast_km[village_county ==
                                                lowest_county]))
+# The text says that this county has two surveyed villages
+stopifnot(sum(village_county == lowest_county) == 2)
 ```
 
 In @fig-liberia-county-check, the three models reproduce the highest pooled prevalence, that of `r highest_county` with `r format(round(max(county_prevalence), 1), nsmall = 1)`%.
@@ -2163,27 +2166,50 @@ within_90 <- function(predictions) {
   with(predictions, observed >= lower_90 & observed <= upper_90)
 }
 county_m1 <- subset(county_cv$predictions, model == "M1")
-outside_m1 <- county_m1[!within_90(county_m1), ]
+county_outside <- county_m1[!within_90(county_m1), ]
+# The text says that the lowest county is the only one outside
+stopifnot(identical(county_outside$group, lowest_county))
 lowest_m1 <- county_m1[county_m1$group == lowest_county, ]
+# Largest difference of the average CRPS from M1, in standard errors
 county_scores <- summary(county_cv, reference = "M1")
-half_m1 <- subset(half_cv$predictions, model == "M1")
-# Number of repeats with each county above its interval, most first
-half_above <- table(half_m1$group[half_m1$observed > half_m1$upper_90])
-half_above <- sort(half_above[half_above > 0], decreasing = TRUE)[1:2]
-half_lowest <- sum(half_m1$group == lowest_county &
-                     half_m1$observed < half_m1$lower_90)
+crps_ratio <- max(abs(county_scores$CRPS_difference /
+                        county_scores$CRPS_se), na.rm = TRUE)
+stopifnot(crps_ratio < 1 / 3)
+
+# Distinct test sets of the half counties, since a county with two or
+# three villages has only two or three of them
+half_all <- subset(half_cv$predictions, model == "M1")
+held_out <- sapply(half_cv$test_sets$sets,
+                   function(set) paste(sort(set$test), collapse = " "))
+half_m1 <- half_all[!duplicated(held_out[half_all$test_set]), ]
+half_counties <- half_m1 |>
+  group_by(group) |>
+  summarise(sets = n(), above = sum(observed > upper_90),
+            below = sum(observed < lower_90))
+lowest_half <- subset(half_counties, group == lowest_county)
+# The text says that both of its villages are below their intervals
+stopifnot(lowest_half$sets == 2, lowest_half$below == 2)
+# The two counties most often above their intervals
+half_above <- half_counties |>
+  filter(above > 0) |>
+  arrange(desc(above / sets)) |>
+  head(2)
+stopifnot(nrow(half_above) == 2)
 # Probability of exceeding 20% of these counties, from Section 4.3
-above_exceedance <- county_probability[names(half_above)]
+above_exceedance <- county_probability[half_above$group]
+# The text says that the three counties are in the likely below class
+stopifnot(all(county_probability[c(lowest_county,
+                                   half_above$group)] <= 0.2))
 percent <- function(x) format(round(100 * x, 1), nsmall = 1)
 ```
 
-The observed prevalence of `r nrow(county_m1) - nrow(outside_m1)` of the `r nrow(county_m1)` counties lies within the 90% interval of $M_1$.
-The exception is `r name_list(outside_m1$group)`, observed at `r percent(lowest_m1$observed)`% against an interval from `r percent(lowest_m1$lower_90)`% to `r percent(lowest_m1$upper_90)`%, the county that the simulation check singled out.
+The observed prevalence of `r nrow(county_m1) - nrow(county_outside)` of the `r nrow(county_m1)` counties lies within the 90% interval of $M_1$.
+The exception is `r lowest_county`, observed at `r percent(lowest_m1$observed)`% against an interval from `r percent(lowest_m1$lower_90)`% to `r percent(lowest_m1$upper_90)`%, the county that the simulation check singled out.
 The crosses are observations rather than the true prevalence of the counties.
 The pooled prevalence of `r lowest_county`, `r lowest_positive` people with nodules among `r lowest_tested` examined, is itself uncertain, with a 95% confidence interval from `r format(round(lowest_ci[1], 1), nsmall = 1)`% to `r format(round(lowest_ci[2], 1), nsmall = 1)`%, and it describes the surveyed villages rather than all the adults of the county.
 The prediction intervals are for this observed outcome, so they already include its binomial sampling noise, and a cross outside its interval is evidence against the model rather than a measure of how wrong the predicted prevalence of the county is.
 The intervals of $M_0$ are wider, because without the distance to the coast it predicts each county from a surface with a larger variance.
-In `summary(county_cv, reference = "M1")`, the differences between the average CRPS of the models are much smaller than their standard errors, and with 15 counties the scores do not separate the models.
+In `summary(county_cv, reference = "M1")`, the differences between the average CRPS of the models are less than a third of their standard errors, and with 15 counties the scores do not separate the models.
 
 A county held out whole is predicted as a county with no data would be.
 Most counties of a map have some data, and to check their predictions we can hold out part of each county instead, similar to what @price1996bayesian do.
@@ -2201,15 +2227,16 @@ half_cv <- assess_prediction(liberia_models, half_sets,
                              seed = 2026, messages = FALSE)
 ```
 
-Over the `r nrow(half_m1)` test sets, the observed pooled prevalence lies within the 90% interval of $M_1$ in `r percent(mean(within_90(half_m1)))`% of them.
-`r lowest_county` is below its interval in `r if (half_lowest == 10) "all ten" else paste(half_lowest, "of the ten")` repeats, and `r names(half_above)[1]` and `r names(half_above)[2]` are above theirs in `r half_above[[1]]` and `r half_above[[2]]` of them.
+A county with two or three surveyed villages has only two or three ways of holding out half of them, so its ten repeats hold out the same villages several times, and the `r nrow(half_all)` test sets contain `r nrow(half_m1)` different ones.
+Over these, the observed pooled prevalence lies within the 90% interval of $M_1$ in `r percent(mean(within_90(half_m1)))`% of them.
+`r lowest_county` is below its interval whichever of its two villages is held out, and `r half_above$group[1]` and `r half_above$group[2]` are above theirs in `r half_above$above[1]` of their `r half_above$sets[1]` and `r half_above$above[2]` of their `r half_above$sets[2]` test sets.
 Near the sea, villages where almost nobody has nodules lie close to villages where more than a fifth of the people examined have them, and these misses come from predicting one kind of village from the other.
 They are the too narrow predictions near the sea of @fig-liberia-pit-groups, seen in the counties.
 
 The three counties are all in the likely below class of @fig-liberia-county-classes.
 As for the simulation check, the miss for `r lowest_county` does not change its decision.
-For `r names(half_above)[1]` and `r names(half_above)[2]`, the misses go the other way and suggest that the model may understate their prevalence, which could move them towards the threshold.
-This matters most for `r names(half_above)[which.max(above_exceedance)]`, whose probability of exceeding 20% is `r format(round(max(above_exceedance), 2), nsmall = 2)`, close to the cut-off of 0.2 of the uncertain class.
+For `r half_above$group[1]` and `r half_above$group[2]`, the misses go the other way and suggest that the model may understate their prevalence, which could move them towards the threshold.
+This matters most for `r half_above$group[which.max(above_exceedance)]`, whose probability of exceeding 20% is `r format(round(max(above_exceedance), 2), nsmall = 2)`, close to the cut-off of 0.2 of the uncertain class.
 With 15 counties we look at each county rather than at curves.
 With many areas, such as the hundreds of implementation units of a national programme, the calibration curve and its band of @sec-anpit work for pooled outcomes as they do for villages.
 
@@ -2347,12 +2374,12 @@ A joint draw of $T^*$ is $\mu^* + Lz$, where $L$ is a matrix with $LL^\top = \Si
 The number of operations needed to compute $L$ grows with $q^3$, which is why joint prediction over a fine grid is more demanding than marginal prediction.
 
 Most targets are not linear in $S(x)$.
-Prevalence, the indicator that prevalence exceeds a threshold and the average of prevalence over an area are all functions $W = g(T^*)$ of the linear target, and their predictive distributions are approximated by Monte Carlo.
-We draw $T^*_{(1)}, \ldots, T^*_{(B)}$ from $[T^* \mid y]$, compute $W_{(j)} = g(T^*_{(j)})$ for each draw, and estimate
+Prevalence, the indicator that prevalence exceeds a threshold and the average of prevalence over an area are all functions $Q = g(T^*)$ of the linear target, and their predictive distributions are approximated by Monte Carlo.
+We draw $T^*_{(1)}, \ldots, T^*_{(B)}$ from $[T^* \mid y]$, compute $Q_{(j)} = g(T^*_{(j)})$ for each draw, and estimate
 $$
-E[W \mid y] \approx \bar W = \frac{1}{B}\sum_{j=1}^B W_{(j)}, \qquad \text{Var}[W \mid y] \approx \frac{1}{B-1}\sum_{j=1}^B \left(W_{(j)} - \bar W\right)^2.
+E[Q \mid y] \approx \bar Q = \frac{1}{B}\sum_{j=1}^B Q_{(j)}, \qquad \text{Var}[Q \mid y] \approx \frac{1}{B-1}\sum_{j=1}^B \left(Q_{(j)} - \bar Q\right)^2.
 $$
-Quantiles and exceedance probabilities are estimated in the same way from the empirical distribution of the $W_{(j)}$, with a Monte Carlo error that is proportional to $1/\sqrt{B}$.
+Quantiles and exceedance probabilities are estimated in the same way from the empirical distribution of the $Q_{(j)}$, with a Monte Carlo error that is proportional to $1/\sqrt{B}$.
 
 For binomial and Poisson models, $[S \mid y]$ is not Gaussian and has no closed form.
 RiskMap therefore draws the values of $S$ at the sampled locations given the data by Markov chain Monte Carlo, with the Langevin algorithm of @sec-mcmc-mala.

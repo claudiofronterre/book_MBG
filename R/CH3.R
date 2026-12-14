@@ -115,7 +115,6 @@ saveRDS(an_fit, file = "data/an_fit.rds")
 data(liberia)  # from RiskMap
 liberia <- st_as_sf(liberia, coords = c("long", "lat"), crs = 4326)
 
-
 ## --- 6a. Main Binomial geostatistical model (no nugget), used
 ##         throughout Sec. "Example: river-blindness in Liberia"
 fit_liberia <- glgpm(npos ~ log(coast_km) + gp(),

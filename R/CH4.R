@@ -558,7 +558,7 @@ saveRDS(liberia_prediction, "data/liberia_prediction.rds")
 ## 4.2: fixed versus propagated parameter uncertainty
 ##    -> data/liberia_parameter_uncertainty.rds
 # 20,000 predictive draws (about 7 GB of memory), so that the widths
-# are compared location by location without Monte Carlo noise
+# are compared location by location with little Monte Carlo noise
 prediction_summaries <- c("mean", "lower", "upper", "interval_width")
 more_draws <- set_control_mcmc(n_draws = 20000)
 liberia_fixed <- predict(fit_liberia,
@@ -636,21 +636,26 @@ saveRDS(list(age15 = kenya_age15, standardised = kenya_standardised),
 ##       data/liberia_county_adults.rds, data/liberia_national.rds
 liberia_adm1 <- readRDS("data/lbr_adm1_geoboundaries.rds")
 
-# Grid of 5 km cells built from WorldPop 2011 counts of adults aged 20+
-liberia_adults <- get_worldpop("LBR", year = 2011, ages = c(20, Inf),
-                               resolution = "1km")
-adults_5km <- project(liberia_adults, "EPSG:32629", res = 1000,
-                      method = "sum") |>
-  aggregate(fact = 5, fun = "sum", na.rm = TRUE)
-names(adults_5km) <- "adults"
-county_grid <- create_grid(liberia_adm0, raster = adults_5km,
-                           keep = "overlap")
-county_grid$adults[is.na(county_grid$adults)] <- 0
+# Grid of 5 km cells built from WorldPop 2011 counts of adults aged 20+,
+# downloaded only when the saved grid does not exist
+county_grid_path <- "data/liberia_county_grid.rds"
+if (!file.exists(county_grid_path)) {
+  liberia_adults <- get_worldpop("LBR", year = 2011, ages = c(20, Inf),
+                                 resolution = "1km")
+  adults_5km <- project(liberia_adults, "EPSG:32629", res = 1000,
+                        method = "sum") |>
+    aggregate(fact = 5, fun = "sum", na.rm = TRUE)
+  names(adults_5km) <- "adults"
+  county_grid <- create_grid(liberia_adm0, raster = adults_5km,
+                             keep = "overlap")
+  county_grid$adults[is.na(county_grid$adults)] <- 0
 
-# Adults in thousands, so that weighted sums are in thousands
-county_grid$adults <- county_grid$adults / 1000
-county_grid$coast_km <- coast_distance_km(county_grid)
-saveRDS(county_grid, "data/liberia_county_grid.rds")
+  # Adults in thousands, so that weighted sums are in thousands
+  county_grid$adults <- county_grid$adults / 1000
+  county_grid$coast_km <- coast_distance_km(county_grid)
+  saveRDS(county_grid, county_grid_path)
+}
+county_grid <- readRDS(county_grid_path)
 
 liberia_county_area <- predict(fit_liberia,
                                newdata = county_grid,
