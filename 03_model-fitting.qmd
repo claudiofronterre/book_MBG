@@ -1866,17 +1866,24 @@ galicia_profile
 plot_profile(galicia_profile, parameters = "sigma2_me")
 ```
 
-The Wald interval corresponds to approximating the relative profile
-log-likelihood by a quadratic function of $\log \omega^2$, shown as a
-dashed curve in @fig-galicia-profile. As $\omega^2$ decreases towards
-zero, the relative profile log-likelihood stays above the 95% cut-off,
-so the profile likelihood interval for $\omega^2$ is open at zero. The
-data cannot distinguish $\omega^2$ from zero, but they rule out values
-above `r signif(galicia_profile$intervals$profile_upper[4], 2)`. The
-upper limit of the Wald interval,
-`r signif(galicia_profile$intervals$wald_upper[4], 2)`, is much larger,
-because the quadratic approximation on which it is based fails for a
-variance estimated close to zero.
+The Wald interval assumes that the estimator of $\log \omega^2$ is
+approximately Gaussian. This amounts to approximating the relative
+profile log-likelihood by a quadratic function of $\log \omega^2$, shown
+as a dashed curve in @fig-galicia-profile, and here the approximation is
+poor. As $\omega^2$ decreases towards zero, the relative profile
+log-likelihood stays above the 95% cut-off, so the profile likelihood
+interval for $\omega^2$ is open at zero. The data rule out values above
+`r signif(galicia_profile$intervals$profile_upper[4], 2)`, but they
+cannot distinguish $\omega^2$ from zero. The Wald interval, from
+`r format(signif(galicia_profile$intervals$wald_lower[4], 2), scientific = FALSE)` to
+`r signif(galicia_profile$intervals$wald_upper[4], 2)`, gets both ends
+wrong. Its lower limit excludes zero, as if the data showed that there
+is measurement error, and its upper limit is
+`r with(galicia_profile$intervals, round(wald_upper[4] / profile_upper[4]))`
+times that of the profile likelihood interval. The data therefore
+identify $\omega^2$ only weakly, as they do $\kappa$. For a variance
+estimated close to zero, the Wald interval can be misleading, and the
+profile likelihood interval should be used instead.
 
 ### Modelling hierarchical geostatistical data using the `re()` function {#sec-add-re-glgm}
 
